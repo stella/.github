@@ -48,7 +48,8 @@ export const validateChangeset = (file, text, packageNames) => {
 
   const frontmatter = documentLines.slice(1, closingMarker).join("\n").trim();
   const summary = documentLines.slice(closingMarker + 1).join("\n").trim();
-  if (!frontmatter) return;
+  // `changeset --empty` writes an empty YAML map; both forms release nothing.
+  if (frontmatter === "" || frontmatter === "{}") return;
 
   const seen = new Set();
   for (const line of lines(frontmatter)) {

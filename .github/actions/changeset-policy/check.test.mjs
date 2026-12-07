@@ -27,6 +27,7 @@ test("accepts quoted and unquoted package names", () => {
 
 test("accepts an explicit empty changeset", () => {
   validateChangeset(".changeset/empty.md", "---\n---\n", packages);
+  validateChangeset(".changeset/empty-map.md", "---\n{}\n---\n", packages);
 });
 
 test("rejects unknown packages", () => {
