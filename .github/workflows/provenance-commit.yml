@@ -131,11 +131,15 @@ jobs:
           # The archive comes from a run that executed pull request code:
           # accept only regular files and directories under relative, plain
           # paths.
-          if tar -tvf "$ARCHIVE" | grep -qv '^[-d]'; then
+          # Listings are read before grep: under pipefail an early grep exit
+          # can fail tar with SIGPIPE and flip the condition.
+          entries="$(tar -tvf "$ARCHIVE")"
+          names="$(tar -tf "$ARCHIVE")"
+          if [ -n "$entries" ] && grep -qv '^[-d]' <<<"$entries"; then
             echo "::error::The provenance archive may contain only regular files and directories."
             exit 1
           fi
-          if tar -tf "$ARCHIVE" | grep -qE '(^/|(^|/)\.\.(/|$))'; then
+          if grep -qE '(^/|(^|/)\.\.(/|$))' <<<"$names"; then
             echo "::error::The provenance archive contains an unsafe path."
             exit 1
           fi
