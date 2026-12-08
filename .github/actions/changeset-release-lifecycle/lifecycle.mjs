@@ -12,12 +12,32 @@ const MANUAL_DEQUEUE_REASON = "manual";
 const BOT_ACTOR = "Bot";
 const ARMING_RETRY = "retry";
 const ARMING_HOLD = "hold";
+// Check results and commit statuses a required check cannot pass with.
+const FAILED_CHECK_CONCLUSIONS = new Set([
+  "ACTION_REQUIRED",
+  "CANCELLED",
+  "FAILURE",
+  "STARTUP_FAILURE",
+  "TIMED_OUT",
+]);
+const FAILED_STATUS_STATES = new Set(["ERROR", "FAILURE"]);
+const MAX_CHECK_PAGES = 10;
+
+const CHECK_CONTEXTS = `contexts(first:100, after:$after) {
+        pageInfo { hasNextPage endCursor }
+        nodes {
+          __typename
+          ... on CheckRun { name conclusion isRequired(pullRequestNumber:$number) }
+          ... on StatusContext { context state isRequired(pullRequestNumber:$number) }
+        }
+      }`;
 
 const query = `query($owner:String!, $name:String!, $base:String!, $number:Int!, $hasPullRequest:Boolean!) {
   repository(owner:$owner, name:$name) {
     ref(qualifiedName:$base) { target { oid } }
     pullRequest(number:$number) @include(if:$hasPullRequest) {
       number state baseRefName headRefName headRefOid isCrossRepository
+      mergeable mergeStateStatus
       autoMergeRequest { enabledAt }
       mergeQueueEntry { id }
       commits(last:1) { nodes { commit { committedDate } } }
@@ -28,6 +48,16 @@ const query = `query($owner:String!, $name:String!, $base:String!, $number:Int!,
           ... on AutoMergeDisabledEvent { createdAt disabler { __typename login } }
         }
       }
+    }
+  }
+}`;
+
+// The release head's checks, one page at a time. Read apart from the release
+// state so a token that may not read them still keeps that state.
+const checksQuery = `query($owner:String!, $name:String!, $number:Int!, $after:String) {
+  repository(owner:$owner, name:$name) {
+    pullRequest(number:$number) {
+      commits(last:1) { nodes { commit { oid statusCheckRollup { ${CHECK_CONTEXTS} } } } }
     }
   }
 }`;
@@ -67,7 +97,67 @@ const validateUnarmingEvent = (event) => {
   );
 };
 
-const classifyRelease = ({ sourceSha, base, repository }) => {
+const checkContexts = (commit) => {
+  const rollup = commit?.statusCheckRollup;
+  if (rollup === null) return { nodes: [], next: null };
+  const contexts = rollup?.contexts;
+  if (
+    !Array.isArray(contexts?.nodes) ||
+    typeof contexts.pageInfo?.hasNextPage !== "boolean"
+  ) {
+    return null;
+  }
+  if (contexts.pageInfo.hasNextPage) {
+    return typeof contexts.pageInfo.endCursor === "string"
+      ? { nodes: contexts.nodes, next: contexts.pageInfo.endCursor }
+      : null;
+  }
+  return { nodes: contexts.nodes, next: null };
+};
+
+const failedRequiredCheck = (context) => {
+  if (context?.__typename === "CheckRun") {
+    if (
+      typeof context.name !== "string" ||
+      typeof context.isRequired !== "boolean" ||
+      (context.conclusion !== null && typeof context.conclusion !== "string")
+    ) {
+      throw new Error("GitHub returned incomplete release PR checks");
+    }
+    return context.isRequired &&
+      FAILED_CHECK_CONCLUSIONS.has(context.conclusion)
+      ? context.name
+      : null;
+  }
+  if (context?.__typename === "StatusContext") {
+    if (
+      typeof context.context !== "string" ||
+      typeof context.isRequired !== "boolean" ||
+      typeof context.state !== "string"
+    ) {
+      throw new Error("GitHub returned incomplete release PR checks");
+    }
+    return context.isRequired && FAILED_STATUS_STATES.has(context.state)
+      ? context.context
+      : null;
+  }
+  throw new Error("GitHub returned incomplete release PR checks");
+};
+
+// Why an armed PR cannot merge as it stands, or null while it still can. A
+// batch that conflicts with its base or fails a required check would wait
+// armed forever, so it is rebuilt instead of preserved.
+const armedBlocker = (pr, contexts) => {
+  if (pr.mergeable === "CONFLICTING" || pr.mergeStateStatus === "DIRTY") {
+    return "it conflicts with its base";
+  }
+  const failed = contexts.map(failedRequiredCheck).filter((name) => name);
+  return failed.length > 0
+    ? `required checks failed: ${[...new Set(failed)].sort().join(", ")}`
+    : null;
+};
+
+const classifyRelease = ({ sourceSha, base, repository, contexts = [] }) => {
   if (
     !repository?.ref?.target?.oid ||
     !Object.hasOwn(repository, "pullRequest")
@@ -88,6 +178,8 @@ const classifyRelease = ({ sourceSha, base, repository }) => {
     typeof pr.headRefName !== "string" ||
     !Object.hasOwn(pr, "autoMergeRequest") ||
     !Object.hasOwn(pr, "mergeQueueEntry") ||
+    typeof pr.mergeable !== "string" ||
+    typeof pr.mergeStateStatus !== "string" ||
     !Array.isArray(pr.timelineItems?.nodes) ||
     !pr.timelineItems.nodes.every(validateUnarmingEvent) ||
     !Array.isArray(pr.commits?.nodes) ||
@@ -103,8 +195,12 @@ const classifyRelease = ({ sourceSha, base, repository }) => {
   ) {
     return { status: "stale" };
   }
-  if (pr.autoMergeRequest !== null || pr.mergeQueueEntry !== null) {
-    return { status: "frozen", pullRequest: pr };
+  if (pr.mergeQueueEntry !== null) return { status: "frozen", pullRequest: pr };
+  if (pr.autoMergeRequest !== null) {
+    const cause = armedBlocker(pr, contexts);
+    return cause === null
+      ? { status: "frozen", pullRequest: pr }
+      : { status: "stuck", pullRequest: pr, cause };
   }
   const event = pr.timelineItems.nodes.at(0);
   if (!event) return { status: "mutable", pullRequest: pr };
@@ -265,24 +361,94 @@ export const createRuntime = ({
     );
     if (response.errors?.length)
       throw new Error("GitHub could not resolve release state");
+    const repositoryState =
+      pullNumber === undefined
+        ? { ...response.data?.repository, pullRequest: null }
+        : response.data?.repository;
+    const state = classifyRelease({
+      sourceSha,
+      base,
+      repository: repositoryState,
+    });
+    // Only a current, armed and unqueued PR that does not already conflict
+    // is judged by its checks.
+    if (
+      state.status !== "frozen" ||
+      state.pullRequest.mergeQueueEntry !== null
+    ) {
+      return state;
+    }
+    const contexts = await readChecks(pullNumber, state.pullRequest);
+    if (contexts === null) return { status: "stale" };
     return classifyRelease({
       sourceSha,
       base,
-      repository:
-        pullNumber === undefined
-          ? { ...response.data?.repository, pullRequest: null }
-          : response.data?.repository,
+      repository: repositoryState,
+      contexts,
     });
   };
 
+  // Every check on the release head; null when the head moved mid-read. A
+  // read GitHub refuses (a token without access to commit statuses) leaves
+  // the PR judged by its mergeability alone, as before checks were read.
+  const readChecks = async (pullNumber, pr) => {
+    const contexts = [];
+    let after = null;
+    for (let pages = 0; pages === 0 || after !== null; pages++) {
+      if (pages >= MAX_CHECK_PAGES)
+        throw new Error("Release PR checks exceed the pages read");
+      let response;
+      try {
+        response = await gh(
+          [
+            "graphql",
+            "-f",
+            `query=${checksQuery}`,
+            "-f",
+            `owner=${owner}`,
+            "-f",
+            `name=${name}`,
+            "-F",
+            `number=${pullNumber}`,
+            ...(after === null ? [] : ["-f", `after=${after}`]),
+          ],
+          { read: true },
+        );
+      } catch (error) {
+        report(
+          `::warning::Could not read the checks of release PR #${pullNumber} (${error.message}); judging it by its mergeability alone.`,
+        );
+        return [];
+      }
+      if (response?.errors?.length) {
+        report(
+          `::warning::GitHub refused the checks of release PR #${pullNumber}; judging it by its mergeability alone.`,
+        );
+        return [];
+      }
+      const commit =
+        response?.data?.repository?.pullRequest?.commits?.nodes?.at(0)?.commit;
+      if (typeof commit?.oid !== "string")
+        throw new Error("GitHub returned incomplete release PR checks");
+      if (commit.oid !== pr.headRefOid) return null;
+      const page = checkContexts(commit);
+      if (page === null)
+        throw new Error("GitHub returned incomplete release PR checks");
+      contexts.push(...page.nodes);
+      after = page.next;
+    }
+    return contexts;
+  };
+
+  // A stuck batch is armed but cannot merge as it stands, so it is rebuilt.
+  const updatable = (state) =>
+    state.status === "mutable" ||
+    state.status === "unarmed" ||
+    state.status === "stuck";
+
   const publish = (state) => {
     setOutput("status", state.status);
-    setOutput(
-      "may-update",
-      state.status === "mutable" || state.status === "unarmed"
-        ? "true"
-        : "false",
-    );
+    setOutput("may-update", updatable(state) ? "true" : "false");
   };
 
   const defer = (state) => {
@@ -305,7 +471,7 @@ export const createRuntime = ({
   // still takes new changesets.
   const mayUpdate = (state) => {
     publish(state);
-    if (state.status === "mutable" || state.status === "unarmed") return true;
+    if (updatable(state)) return true;
     return defer(state);
   };
 
@@ -313,6 +479,12 @@ export const createRuntime = ({
   const mayArm = (state) => {
     publish(state);
     if (state.status === "mutable") return true;
+    if (state.status === "stuck") {
+      report(
+        `::notice::Release PR #${state.pullRequest.number} is already armed; its rebuilt batch merges once it can.`,
+      );
+      return false;
+    }
     if (state.status !== "unarmed") return defer(state);
     if (state.arming === ARMING_RETRY) return true;
     report(
@@ -322,6 +494,12 @@ export const createRuntime = ({
   };
 
   const announce = (state) => {
+    if (state.status === "stuck") {
+      report(
+        `::notice::Release PR #${state.pullRequest.number} is armed but cannot merge (${state.cause}); rebuilding this batch.`,
+      );
+      return;
+    }
     if (state.status !== "unarmed") return;
     if (state.arming === ARMING_RETRY) {
       report(
@@ -418,7 +596,7 @@ export const createRuntime = ({
       if (result.error || result.status !== 0) {
         const latest = await inspect();
         if (
-          latest.status === "frozen" &&
+          (latest.status === "frozen" || latest.status === "stuck") &&
           latest.pullRequest.number === state.pullRequest.number &&
           latest.pullRequest.headRefOid === state.pullRequest.headRefOid
         ) {
