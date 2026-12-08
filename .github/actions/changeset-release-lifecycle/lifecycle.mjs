@@ -365,17 +365,20 @@ export const createRuntime = ({
       pullNumber === undefined
         ? { ...response.data?.repository, pullRequest: null }
         : response.data?.repository;
-    const pr = repositoryState?.pullRequest;
-    // Only an armed, unqueued PR that does not already conflict is judged by
-    // its checks.
-    const judged =
-      pr?.autoMergeRequest !== null &&
-      pr?.autoMergeRequest !== undefined &&
-      pr?.mergeQueueEntry === null &&
-      pr?.mergeable !== "CONFLICTING" &&
-      pr?.mergeStateStatus !== "DIRTY" &&
-      /^[0-9a-f]{40}$/.test(pr?.headRefOid ?? "");
-    const contexts = judged ? await readChecks(pullNumber, pr) : [];
+    const state = classifyRelease({
+      sourceSha,
+      base,
+      repository: repositoryState,
+    });
+    // Only a current, armed and unqueued PR that does not already conflict
+    // is judged by its checks.
+    if (
+      state.status !== "frozen" ||
+      state.pullRequest.mergeQueueEntry !== null
+    ) {
+      return state;
+    }
+    const contexts = await readChecks(pullNumber, state.pullRequest);
     if (contexts === null) return { status: "stale" };
     return classifyRelease({
       sourceSha,
@@ -593,7 +596,7 @@ export const createRuntime = ({
       if (result.error || result.status !== 0) {
         const latest = await inspect();
         if (
-          latest.status === "frozen" &&
+          (latest.status === "frozen" || latest.status === "stuck") &&
           latest.pullRequest.number === state.pullRequest.number &&
           latest.pullRequest.headRefOid === state.pullRequest.headRefOid
         ) {

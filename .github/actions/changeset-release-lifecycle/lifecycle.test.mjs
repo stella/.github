@@ -899,3 +899,39 @@ test("checks GitHub will not share leave an armed batch judged by its mergeabili
     ),
   );
 });
+
+test("a handoff race converges when the same head was armed but cannot merge", async () => {
+  const harness = makeHarness({
+    states: [
+      repository(),
+      armedRepository({ mergeable: "CONFLICTING", mergeStateStatus: "DIRTY" }),
+    ],
+    commandResults: [{ status: 1, stdout: "", stderr: "concurrent handoff" }],
+  });
+
+  await harness.runtime.merge();
+
+  assert.equal(
+    harness.calls.filter(({ command }) => command === "bash").length,
+    1,
+  );
+  assert.ok(
+    harness.reports.includes(
+      "::notice::The same release head was armed or queued during handoff; nothing more to do.",
+    ),
+  );
+});
+
+test("cleanup closes an armed release PR that cannot merge", async () => {
+  const harness = makeHarness({
+    states: [
+      armedRepository({ mergeable: "CONFLICTING", mergeStateStatus: "DIRTY" }),
+      repository({ pullRequest: null }),
+    ],
+  });
+
+  await harness.runtime.cleanup();
+
+  const writes = mutationCalls(harness.calls).map(({ args }) => args[2]);
+  assert.deepEqual(writes, ["PATCH", "DELETE"]);
+});
