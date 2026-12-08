@@ -30,12 +30,55 @@ const releasePullRequest = (overrides = {}) => ({
   baseRefName: "main",
   headRefName: "changeset-release/main",
   isCrossRepository: false,
+  mergeable: "MERGEABLE",
+  mergeStateStatus: "CLEAN",
   autoMergeRequest: null,
   mergeQueueEntry: null,
-  commits: { nodes: [{ commit: { committedDate: BEFORE_UNARMING } }] },
+  commits: {
+    nodes: [
+      {
+        commit: {
+          oid: HEAD_SHA,
+          committedDate: BEFORE_UNARMING,
+          statusCheckRollup: null,
+        },
+      },
+    ],
+  },
   timelineItems: { nodes: [] },
   ...overrides,
 });
+
+const ARMED = { enabledAt: "2026-09-08T10:00:00Z" };
+
+const checkRun = (name, conclusion, isRequired = true) => ({
+  __typename: "CheckRun",
+  name,
+  conclusion,
+  isRequired,
+});
+
+const checksPage = (nodes, endCursor = null) => ({
+  pageInfo: { hasNextPage: endCursor !== null, endCursor },
+  nodes,
+});
+
+const headWithChecks = (contexts, oid = HEAD_SHA) => ({
+  nodes: [
+    {
+      commit: {
+        oid,
+        committedDate: BEFORE_UNARMING,
+        statusCheckRollup: { contexts },
+      },
+    },
+  ],
+});
+
+const armedRepository = (overrides = {}) =>
+  repository({
+    pullRequest: releasePullRequest({ autoMergeRequest: ARMED, ...overrides }),
+  });
 
 const dequeued = (reason) => ({
   __typename: "RemovedFromMergeQueueEvent",
@@ -219,6 +262,8 @@ test("incomplete GitHub state fails closed before any mutation", async () => {
     "number",
     "headRefOid",
     "isCrossRepository",
+    "mergeable",
+    "mergeStateStatus",
     "autoMergeRequest",
     "mergeQueueEntry",
     "commits",
@@ -664,4 +709,193 @@ test("an unarmed batch with nothing left to try annotates a push run and fails e
     "::notice::Release PR #42 was rewritten after removed from the merge " +
       `queue (failed_checks) at ${UNARMED_AT}; re-arming it.`,
   ]);
+});
+
+test("an armed batch that conflicts with its base is rebuilt, not preserved", async () => {
+  for (const overrides of [
+    { mergeable: "CONFLICTING", mergeStateStatus: "DIRTY" },
+    { mergeable: "UNKNOWN", mergeStateStatus: "DIRTY" },
+  ]) {
+    const harness = makeHarness({ states: [armedRepository(overrides)] });
+
+    assert.equal(await harness.runtime.inspect(), true);
+    await harness.runtime.version();
+    await harness.runtime.merge();
+
+    assert.deepEqual(harness.outputs.slice(0, 2), [
+      { name: "status", value: "stuck" },
+      { name: "may-update", value: "true" },
+    ]);
+    assert.ok(
+      harness.reports.includes(
+        "::notice::Release PR #42 is armed but cannot merge (it conflicts with its base); rebuilding this batch.",
+      ),
+    );
+    // The batch is rewritten, and the PR keeps its own arming.
+    assert.deepEqual(
+      mutationCalls(harness.calls).map(({ command }) => command),
+      [process.execPath],
+    );
+  }
+});
+
+test("an armed batch with a failed required check is rebuilt, not preserved", async () => {
+  const harness = makeHarness({
+    states: [
+      armedRepository({
+        commits: headWithChecks(
+          checksPage([
+            checkRun("ci-result", "FAILURE"),
+            checkRun("lint", "SUCCESS"),
+            {
+              __typename: "StatusContext",
+              context: "cla",
+              state: "ERROR",
+              isRequired: true,
+            },
+          ]),
+        ),
+      }),
+    ],
+  });
+
+  assert.equal(await harness.runtime.inspect(), true);
+  await harness.runtime.version();
+
+  assert.deepEqual(harness.outputs.slice(0, 2), [
+    { name: "status", value: "stuck" },
+    { name: "may-update", value: "true" },
+  ]);
+  assert.ok(
+    harness.reports.includes(
+      "::notice::Release PR #42 is armed but cannot merge (required checks failed: ci-result, cla); rebuilding this batch.",
+    ),
+  );
+  assert.deepEqual(
+    mutationCalls(harness.calls).map(({ command }) => command),
+    [process.execPath],
+  );
+});
+
+test("an armed batch stays preserved while its required checks pass or run", async () => {
+  for (const contexts of [
+    checksPage([]),
+    checksPage([checkRun("ci-result", null), checkRun("lint", "FAILURE", false)]),
+    checksPage([checkRun("ci-result", "SUCCESS"), checkRun("cla", "SKIPPED")]),
+  ]) {
+    const harness = makeHarness({
+      states: [
+        armedRepository({
+          mergeStateStatus: "BLOCKED",
+          commits: headWithChecks(contexts),
+        }),
+      ],
+    });
+
+    for (const operation of ["version", "cleanup", "merge"]) {
+      await harness.runtime[operation]();
+    }
+
+    assert.deepEqual(mutationCalls(harness.calls), []);
+    assert.ok(
+      harness.reports.includes(
+        "::notice::Release PR #42 is armed or queued; preserving this batch.",
+      ),
+    );
+  }
+});
+
+test("a required check failure on a later page still rebuilds the batch", async () => {
+  const firstPage = armedRepository({
+    commits: headWithChecks(
+      checksPage([checkRun("lint", "SUCCESS")], "cursor-1"),
+    ),
+  });
+  const laterPage = {
+    pullRequest: {
+      commits: headWithChecks(checksPage([checkRun("ci-result", "FAILURE")])),
+    },
+  };
+  const harness = makeHarness({ states: [firstPage, firstPage, laterPage] });
+
+  assert.equal(await harness.runtime.inspect(), true);
+
+  const graphqlCalls = harness.calls.filter(
+    ({ command, args }) => command === "gh" && args[1] === "graphql",
+  );
+  assert.equal(graphqlCalls.length, 3);
+  assert.equal(
+    graphqlCalls[1].args.some((arg) => arg.startsWith("after=")),
+    false,
+  );
+  assert.ok(graphqlCalls[2].args.includes("after=cursor-1"));
+  assert.deepEqual(harness.outputs, [
+    { name: "status", value: "stuck" },
+    { name: "may-update", value: "true" },
+  ]);
+});
+
+test("a release head that moves while its checks are read defers maintenance", async () => {
+  const firstPage = armedRepository({
+    commits: headWithChecks(checksPage([], "cursor-1")),
+  });
+  const movedHead = {
+    pullRequest: {
+      commits: headWithChecks(
+        checksPage([checkRun("ci-result", "FAILURE")]),
+        OTHER_SHA,
+      ),
+    },
+  };
+  const harness = makeHarness({ states: [firstPage, firstPage, movedHead] });
+
+  assert.equal(await harness.runtime.inspect(), false);
+  assert.deepEqual(harness.outputs, [
+    { name: "status", value: "stale" },
+    { name: "may-update", value: "false" },
+  ]);
+});
+
+test("armed check state that GitHub returns incomplete fails closed", async () => {
+  for (const commits of [
+    headWithChecks(checksPage([{ __typename: "CheckRun", name: "ci-result" }])),
+    headWithChecks(checksPage([{ __typename: "Unknown" }])),
+    headWithChecks({ nodes: [] }),
+    { nodes: [{ commit: { committedDate: BEFORE_UNARMING } }] },
+  ]) {
+    const harness = makeHarness({ states: [armedRepository({ commits })] });
+    await assert.rejects(
+      harness.runtime.inspect(),
+      /GitHub returned incomplete release PR checks/,
+    );
+    assert.deepEqual(mutationCalls(harness.calls), []);
+  }
+});
+
+test("checks GitHub will not share leave an armed batch judged by its mergeability", async () => {
+  const armed = armedRepository();
+  const harness = makeHarness({
+    extraGhResponses: [
+      { status: 0, stdout: JSON.stringify([{ number: 42 }]), stderr: "" },
+      { status: 0, stdout: responseFor(armed), stderr: "" },
+      {
+        status: 1,
+        stdout: "",
+        stderr: "GraphQL: Resource not accessible by integration",
+      },
+    ],
+  });
+
+  assert.equal(await harness.runtime.inspect(), false);
+  assert.deepEqual(harness.outputs, [
+    { name: "status", value: "frozen" },
+    { name: "may-update", value: "false" },
+  ]);
+  assert.ok(
+    harness.reports.some((line) =>
+      line.startsWith(
+        "::warning::Could not read the checks of release PR #42",
+      ),
+    ),
+  );
 });
