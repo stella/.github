@@ -5,6 +5,7 @@ import {
   checkRepositoryPolicy,
   pruneRepositoryExcludes,
   readBunRoots,
+  trackedQuarantineFiles,
 } from "./ecosystems";
 
 export const isChangeEvent = (eventName: string): boolean =>
@@ -601,19 +602,14 @@ const run = () => {
   if (process.argv.includes("--bun-roots-output")) {
     const output = process.env.GITHUB_OUTPUT;
     if (output === undefined) fail("GITHUB_OUTPUT is required");
-    const bunfigs = bunRoots.map((bunRoot) =>
-      bunRoot === "." ? "bunfig.toml" : `${bunRoot}/bunfig.toml`,
-    );
     const sparse = bunRoots.flatMap((bunRoot) =>
       ["bun.lock", "bunfig.toml", "package.json", ".npmrc"].map((file) =>
         bunRoot === "." ? file : `${bunRoot}/${file}`,
       ),
     );
-    const prunePaths = [
-      ...bunfigs,
-      "pnpm-workspace.yaml",
-      ".cargo/quarantine.toml",
-    ];
+    // Only tracked files: the commit step stages each path, and a pathspec
+    // that matches nothing fails it.
+    const prunePaths = trackedQuarantineFiles(root, bunRoots);
     const delimiter = "BUN_ROOTS_OUTPUT";
     const append = (name: string, values: string[]) =>
       writeFileSync(

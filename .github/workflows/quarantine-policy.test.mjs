@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import {
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
@@ -8,7 +9,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import test from "node:test";
 
 const workflowFiles = ["quarantine-policy.yml", "quarantine-prune.yml"];
@@ -31,17 +32,13 @@ const defaults = workflowFiles.map((name) => {
 const checkEntry = fileURLToPath(
   new URL("../actions/quarantine-policy/check.ts", import.meta.url),
 );
-const noBunOutput =
-  "sparse-checkout<<BUN_ROOTS_OUTPUT\n\nBUN_ROOTS_OUTPUT\n" +
-  "prune-paths<<BUN_ROOTS_OUTPUT\n" +
-  "pnpm-workspace.yaml\n.cargo/quarantine.toml\nBUN_ROOTS_OUTPUT\n" +
-  "allowed-path-regex=^(pnpm-workspace\\.yaml|\\.cargo/quarantine\\.toml)$\n";
-const rootBunOutput =
-  "sparse-checkout<<BUN_ROOTS_OUTPUT\n" +
-  "bun.lock\nbunfig.toml\npackage.json\n.npmrc\nBUN_ROOTS_OUTPUT\n" +
-  "prune-paths<<BUN_ROOTS_OUTPUT\n" +
-  "bunfig.toml\npnpm-workspace.yaml\n.cargo/quarantine.toml\nBUN_ROOTS_OUTPUT\n" +
-  "allowed-path-regex=^(bunfig\\.toml|pnpm-workspace\\.yaml|\\.cargo/quarantine\\.toml)$\n";
+// prune-paths and allowed-path-regex name only the quarantine files a
+// repository tracks: the commit step stages each one.
+const output = (sparse, pruned) =>
+  `sparse-checkout<<BUN_ROOTS_OUTPUT\n${sparse}\nBUN_ROOTS_OUTPUT\n` +
+  `prune-paths<<BUN_ROOTS_OUTPUT\n${pruned}\nBUN_ROOTS_OUTPUT\n` +
+  `allowed-path-regex=^(${pruned.replaceAll(".", "\\.")})$\n`;
+const rootBunSparse = "bun.lock\nbunfig.toml\npackage.json\n.npmrc";
 
 const runCli = (root, bunRoots) => {
   const output = join(root, "github-output");
@@ -59,16 +56,37 @@ const runCli = (root, bunRoots) => {
 test("workflow Bun root defaults drive automatic CLI discovery", () => {
   assert.deepEqual(defaults, ["", ""], "both workflows must default to empty");
 
-  for (const [name, file, body, expected] of [
-    ["Cargo", "Cargo.lock", "version = 3\n", noBunOutput],
-    ["pnpm", "pnpm-lock.yaml", "lockfileVersion: '9.0'\n", noBunOutput],
-    ["root Bun", "bun.lock", '{"packages":{}}', rootBunOutput],
+  for (const [name, files, expected] of [
+    [
+      "Cargo",
+      {
+        "Cargo.lock": "version = 3\n",
+        ".cargo/quarantine.toml": "excludes = []\n",
+      },
+      output("", ".cargo/quarantine.toml"),
+    ],
+    [
+      "pnpm",
+      {
+        "pnpm-lock.yaml": "lockfileVersion: '9.0'\n",
+        "pnpm-workspace.yaml": "minimumReleaseAge: 7200\n",
+      },
+      output("", "pnpm-workspace.yaml"),
+    ],
+    [
+      "root Bun",
+      { "bun.lock": '{"packages":{}}', "bunfig.toml": "[install]\n" },
+      output(rootBunSparse, "bunfig.toml"),
+    ],
   ]) {
     const root = mkdtempSync(join(tmpdir(), "quarantine-workflow-default-"));
     try {
       spawnSync("git", ["init", "-q"], { cwd: root });
-      writeFileSync(join(root, file), body);
-      spawnSync("git", ["add", file], { cwd: root });
+      for (const [file, body] of Object.entries(files)) {
+        mkdirSync(dirname(join(root, file)), { recursive: true });
+        writeFileSync(join(root, file), body);
+      }
+      spawnSync("git", ["add", ...Object.keys(files)], { cwd: root });
       const result = runCli(root, defaults[0]);
       assert.equal(result.status, 0, `${name}: ${result.stderr}`);
       assert.equal(result.output, expected);

@@ -628,6 +628,31 @@ export const checkRepositoryPolicy = ({
   return { errors, warnings };
 };
 
+/** Each file a prune edits, with the list that holds its excludes. */
+const quarantineLists = (bunRoots: string[]) =>
+  [
+    ...bunRoots.map(
+      (bunRoot) =>
+        [bunPath(bunRoot, "bunfig.toml"), "minimumReleaseAgeExcludes"] as const,
+    ),
+    ["pnpm-workspace.yaml", "minimumReleaseAgeExclude"] as const,
+    [".cargo/quarantine.toml", "excludes"] as const,
+  ] as const;
+
+/**
+ * The quarantine files the checkout tracks: the only paths a prune can
+ * change, and so the only pathspecs its commit may name.
+ */
+export const trackedQuarantineFiles = (
+  root: string,
+  bunRoots: string[],
+): string[] => {
+  const files = new Set(tracked(root));
+  return quarantineLists(bunRoots)
+    .map(([file]) => file)
+    .filter((file) => files.has(file));
+};
+
 export const pruneRepositoryExcludes = ({
   root,
   bunRoots = ["."],
@@ -638,14 +663,7 @@ export const pruneRepositoryExcludes = ({
   now: Date;
 }): number => {
   let count = 0;
-  for (const [file, key] of [
-    ...bunRoots.map(
-      (bunRoot) =>
-        [bunPath(bunRoot, "bunfig.toml"), "minimumReleaseAgeExcludes"] as const,
-    ),
-    ["pnpm-workspace.yaml", "minimumReleaseAgeExclude"],
-    [".cargo/quarantine.toml", "excludes"],
-  ] as const) {
+  for (const [file, key] of quarantineLists(bunRoots)) {
     const source = read(root, file);
     if (source === undefined) continue;
     if (file.endsWith("bunfig.toml")) {

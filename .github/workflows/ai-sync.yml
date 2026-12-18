@@ -20,6 +20,7 @@ jobs:
   workflow-contracts:
     name: Check shared workflow contracts
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: rhysd/actionlint@914e7df21a07ef503a81201c76d2b11c789d3fca # v1.7.12
@@ -29,10 +30,7 @@ jobs:
       - name: Test shared actions and workflows
         env:
           PYTHONDONTWRITEBYTECODE: "1"
-        run: |
-          find .github -type f -name '*.test.mjs' -print0 | sort -z | xargs -0 node --test
-          bun test ./.github/actions/release-policy/check.test.ts ./.github/actions/quarantine-policy/check.test.ts ./.github/actions/quarantine-policy/check-lock-age.test.ts ./.github/actions/quarantine-policy/ecosystems.test.ts ./repo-standard/apply.test.ts
-          find .github -type f -name '*_test.py' -print0 | sort -z | xargs -0 -n1 python3
+        run: bash scripts/run-tests.sh
 
   sync-ai:
     name: Check generated AI instructions
