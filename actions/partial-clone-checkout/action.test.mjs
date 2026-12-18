@@ -1,10 +1,16 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
+import { once } from "node:events";
 import { readFileSync } from "node:fs";
+import { createServer } from "node:http";
 import test from "node:test";
 
 const actionUrl = new URL("./action.yml", import.meta.url);
 const checkoutSha = "3d3c42e5aac5ba805825da76410c181273ba90b1";
+const stallLimit = {
+  GIT_HTTP_LOW_SPEED_LIMIT: "1",
+  GIT_HTTP_LOW_SPEED_TIME: "60",
+};
 const inputs = [
   "repository",
   "ref",
@@ -43,6 +49,7 @@ const assertCheckoutContract = (source) => {
   const [first, retry, verify] = action.runs.steps;
   for (const step of [first, retry]) {
     assert.equal(step.uses, `actions/checkout@${checkoutSha}`);
+    assert.deepEqual(step.env, stallLimit);
     assert.equal(step.with.filter, "blob:none");
     for (const input of inputs) {
       assert.equal(step.with[input], `\${{ inputs.${input} }}`);
@@ -88,4 +95,34 @@ test("the trusted directory names the workspace root without a trailing slash", 
     /directory="\$GITHUB_WORKSPACE\$\{CHECKOUT_PATH:\+\/\$CHECKOUT_PATH\}"/u,
   );
   assert.doesNotMatch(verify.run, /directory="\$GITHUB_WORKSPACE\/\$CHECKOUT_PATH"/u);
+});
+
+test("git ends a request the server never answers", { timeout: 30_000 }, async (t) => {
+  const server = createServer(() => {});
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => {
+    server.closeAllConnections();
+    server.close();
+  });
+
+  // The action's own variables with a shorter wait: the names come from
+  // action.yml, so one git does not read leaves the request hanging.
+  const [first] = parse(readFileSync(actionUrl, "utf8")).runs.steps;
+  const declared = Object.entries(first.env);
+  const shortened = declared.map(([name, value]) => [name, value === "60" ? "1" : value]);
+  assert.equal(shortened.filter(([, value], index) => value !== declared[index][1]).length, 1);
+  const { error, stderr } = await new Promise((resolve) => {
+    execFile(
+      "git",
+      ["ls-remote", `http://127.0.0.1:${server.address().port}/repository`],
+      {
+        env: { ...process.env, ...Object.fromEntries(shortened), LC_ALL: "C" },
+        signal: t.signal,
+      },
+      (error, stdout, stderr) => resolve({ error, stderr }),
+    );
+  });
+  assert.equal(error?.code, 128);
+  assert.match(stderr, /Operation too slow/u);
 });
