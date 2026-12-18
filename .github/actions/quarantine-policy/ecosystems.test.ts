@@ -54,24 +54,35 @@ const runBunRootsOutput = (root: string, bunRoots?: string) => {
   return readFileSync(output, "utf8");
 };
 
-test("CLI writes Bun root outputs for default and additional roots", () => {
+test("CLI writes Bun root outputs, pruning only the quarantine files the repository tracks", () => {
   const root = mkdtempSync(join(tmpdir(), "quarantine-cli-roots-"));
   try {
     spawnSync("git", ["init", "-q"], { cwd: root });
     writeFileSync(join(root, "bun.lock"), '{"packages":{}}');
+    writeFileSync(join(root, "bunfig.toml"), "[install]\n");
     mkdirSync(join(root, "plugins/vscode"), { recursive: true });
     writeFileSync(join(root, "plugins/vscode/bun.lock"), '{"packages":{}}');
-    spawnSync("git", ["add", "bun.lock", "plugins/vscode/bun.lock"], {
-      cwd: root,
-    });
+    writeFileSync(join(root, "plugins/vscode/bunfig.toml"), "[install]\n");
+    // An untracked quarantine file is not part of the checkout's history.
+    writeFileSync(join(root, "pnpm-workspace.yaml"), workspace);
+    spawnSync(
+      "git",
+      [
+        "add",
+        "bun.lock",
+        "bunfig.toml",
+        "plugins/vscode/bun.lock",
+        "plugins/vscode/bunfig.toml",
+      ],
+      { cwd: root },
+    );
 
     expect(runBunRootsOutput(root)).toBe(
       "sparse-checkout<<BUN_ROOTS_OUTPUT\n" +
         "bun.lock\nbunfig.toml\npackage.json\n.npmrc\nBUN_ROOTS_OUTPUT\n" +
         "prune-paths<<BUN_ROOTS_OUTPUT\n" +
-        "bunfig.toml\npnpm-workspace.yaml\n.cargo/quarantine.toml\n" +
-        "BUN_ROOTS_OUTPUT\n" +
-        "allowed-path-regex=^(bunfig\\.toml|pnpm-workspace\\.yaml|\\.cargo/quarantine\\.toml)$\n",
+        "bunfig.toml\nBUN_ROOTS_OUTPUT\n" +
+        "allowed-path-regex=^(bunfig\\.toml)$\n",
     );
     expect(runBunRootsOutput(root, ". plugins/vscode")).toBe(
       "sparse-checkout<<BUN_ROOTS_OUTPUT\n" +
@@ -79,9 +90,8 @@ test("CLI writes Bun root outputs for default and additional roots", () => {
         "plugins/vscode/bun.lock\nplugins/vscode/bunfig.toml\n" +
         "plugins/vscode/package.json\nplugins/vscode/.npmrc\nBUN_ROOTS_OUTPUT\n" +
         "prune-paths<<BUN_ROOTS_OUTPUT\n" +
-        "bunfig.toml\nplugins/vscode/bunfig.toml\n" +
-        "pnpm-workspace.yaml\n.cargo/quarantine.toml\nBUN_ROOTS_OUTPUT\n" +
-        "allowed-path-regex=^(bunfig\\.toml|plugins/vscode/bunfig\\.toml|pnpm-workspace\\.yaml|\\.cargo/quarantine\\.toml)$\n",
+        "bunfig.toml\nplugins/vscode/bunfig.toml\nBUN_ROOTS_OUTPUT\n" +
+        "allowed-path-regex=^(bunfig\\.toml|plugins/vscode/bunfig\\.toml)$\n",
     );
   } finally {
     rmSync(root, { recursive: true, force: true });
@@ -89,24 +99,29 @@ test("CLI writes Bun root outputs for default and additional roots", () => {
 });
 
 test.each([
-  ["Cargo", "Cargo.lock", "version = 3\n"],
-  ["pnpm", "pnpm-lock.yaml", "lockfileVersion: '9.0'\n"],
-])("CLI accepts a %s-only repository with default Bun roots", (_, file, body) => {
-  const root = mkdtempSync(join(tmpdir(), "quarantine-cli-non-bun-"));
-  try {
-    spawnSync("git", ["init", "-q"], { cwd: root });
-    writeFileSync(join(root, file), body);
-    spawnSync("git", ["add", file], { cwd: root });
-    expect(runBunRootsOutput(root)).toBe(
-      "sparse-checkout<<BUN_ROOTS_OUTPUT\n\nBUN_ROOTS_OUTPUT\n" +
-        "prune-paths<<BUN_ROOTS_OUTPUT\n" +
-        "pnpm-workspace.yaml\n.cargo/quarantine.toml\nBUN_ROOTS_OUTPUT\n" +
-        "allowed-path-regex=^(pnpm-workspace\\.yaml|\\.cargo/quarantine\\.toml)$\n",
-    );
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
-});
+  ["Cargo", "Cargo.lock", "version = 3\n", ".cargo/quarantine.toml", quarantine()],
+  ["pnpm", "pnpm-lock.yaml", "lockfileVersion: '9.0'\n", "pnpm-workspace.yaml", workspace],
+])(
+  "CLI accepts a %s-only repository with default Bun roots",
+  (_, file, body, quarantineFile, quarantineBody) => {
+    const root = mkdtempSync(join(tmpdir(), "quarantine-cli-non-bun-"));
+    try {
+      spawnSync("git", ["init", "-q"], { cwd: root });
+      writeFileSync(join(root, file), body);
+      mkdirSync(join(root, ".cargo"));
+      writeFileSync(join(root, quarantineFile), quarantineBody);
+      spawnSync("git", ["add", file, quarantineFile], { cwd: root });
+      const escaped = quarantineFile.replace(/[.]/gu, "\\.");
+      expect(runBunRootsOutput(root)).toBe(
+        "sparse-checkout<<BUN_ROOTS_OUTPUT\n\nBUN_ROOTS_OUTPUT\n" +
+          `prune-paths<<BUN_ROOTS_OUTPUT\n${quarantineFile}\nBUN_ROOTS_OUTPUT\n` +
+          `allowed-path-regex=^(${escaped})$\n`,
+      );
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  },
+);
 
 test("Bun requires explicit, current trusted dependencies", () => {
   const lock = '{"packages":{"foo":["foo@1.0.0",""]}}';

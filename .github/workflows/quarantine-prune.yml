@@ -84,6 +84,11 @@ jobs:
           QUARANTINE_PATHS: ${{ steps.bun-roots.outputs.prune-paths }}
         run: |
           set -euo pipefail
+          # The list names only the quarantine files the repository tracks.
+          if [ -z "$QUARANTINE_PATHS" ]; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           mapfile -t quarantine_paths <<< "$QUARANTINE_PATHS"
           bun .quarantine-policy/.github/actions/quarantine-policy/check.ts --prune
           if git diff --quiet -- "${quarantine_paths[@]}"; then
