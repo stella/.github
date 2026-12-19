@@ -580,9 +580,10 @@ resolved from the caller's locked Cargo workspace. The option is disabled by def
 and expects the workspace at `cargo-manifest` to resolve exactly one `wasm-bindgen`
 runtime version with all features enabled.
 
-Repositories whose Cargo packages use `version.workspace = true` can validate or
-repair the corresponding local `Cargo.lock` entries without maintaining a package
-allowlist:
+Repositories that inherit Cargo versions can validate or repair local `Cargo.lock`
+entries without maintaining a package allowlist. The action recognizes
+`version.workspace = true`, `version = { workspace = true }`, and `workspace = true`
+under `[package.version]`.
 
 ```yaml
 - uses: stella/.github/.github/actions/sync-cargo-workspace-lock@<commit-sha>

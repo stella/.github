@@ -17,9 +17,17 @@ const MODES = new Set(["check", "write"]);
 const escapeRegExp = (value) =>
   value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-const packageTable = (manifest, manifestPath) => {
+const tableBody = (manifest, header) => {
+  const remainder = manifest.slice(header.index + header[0].length);
+  const nextTable = /^\s*\[+[^\]\r\n]+\]+\s*(?:#.*)?$/m.exec(remainder);
+  return nextTable === null
+    ? remainder
+    : remainder.slice(0, nextTable.index);
+};
+
+const inheritsWorkspaceVersion = (manifest, manifestPath) => {
   const headers = [
-    ...manifest.matchAll(/^\s*\[package\]\s*(?:#.*)?$/gm),
+    ...manifest.matchAll(/^[ \t]*\[[ \t]*package[ \t]*\][ \t]*(?:#.*)?$/gm),
   ];
   if (headers.length !== 1) {
     throw new Error(
@@ -27,15 +35,7 @@ const packageTable = (manifest, manifestPath) => {
     );
   }
 
-  const start = headers[0].index + headers[0][0].length;
-  const remainder = manifest.slice(start);
-  const nextTable = /^\s*\[+[^\]\r\n]+\]+\s*(?:#.*)?$/m.exec(remainder);
-  return nextTable === null
-    ? remainder
-    : remainder.slice(0, nextTable.index);
-};
-
-const inheritsWorkspaceVersion = (table) => {
+  const table = tableBody(manifest, headers[0]);
   if (/^\s*version\.workspace\s*=\s*true\s*(?:#.*)?$/m.test(table)) {
     return true;
   }
@@ -43,7 +43,19 @@ const inheritsWorkspaceVersion = (table) => {
   const inline = /^\s*version\s*=\s*\{([^}\r\n]*)\}\s*(?:#.*)?$/m.exec(
     table,
   );
-  return inline !== null && /(?:^|,)\s*workspace\s*=\s*true\s*(?:,|$)/.test(inline[1]);
+  if (inline !== null) {
+    return /(?:^|,)\s*workspace\s*=\s*true\s*(?:,|$)/.test(inline[1]);
+  }
+  if (/^[ \t]*version[ \t]*=/m.test(table)) {
+    return false;
+  }
+
+  const versionHeader =
+    /^[ \t]*\[[ \t]*package[ \t]*\.[ \t]*version[ \t]*\][ \t]*(?:#.*)?$/m.exec(manifest);
+  return versionHeader !== null &&
+    /^[ \t]*workspace[ \t]*=[ \t]*true[ \t]*(?:#.*)?$/m.test(
+      tableBody(manifest, versionHeader),
+    );
 };
 
 const assertMetadata = (metadata) => {
@@ -77,7 +89,7 @@ export const discoverInheritedPackages = (
     }
 
     const manifest = readManifest(cargoPackage.manifest_path);
-    if (!inheritsWorkspaceVersion(packageTable(manifest, cargoPackage.manifest_path))) {
+    if (!inheritsWorkspaceVersion(manifest, cargoPackage.manifest_path)) {
       continue;
     }
     if (names.has(cargoPackage.name)) {
