@@ -78,6 +78,40 @@ class WheelValidatorTest(unittest.TestCase):
                     if child.is_dir():
                         shutil.rmtree(child)
 
+    def test_alias_order_preserves_the_original_filename_and_bytes(self) -> None:
+        artifacts, output = self.make_fixture()
+        original = next((artifacts / "python-wheel-linux").glob("*.whl"))
+        aliases = CONTRACT["python-wheel-linux"]
+        reversed_name = original.name.replace(".".join(aliases), ".".join(reversed(aliases)))
+        wheel = original.rename(original.with_name(reversed_name))
+        result = self.run_validator("1.2.3", artifacts, output)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((output / reversed_name).read_bytes(), wheel.read_bytes())
+
+    def test_filename_requires_each_platform_exactly_once(self) -> None:
+        artifacts, output = self.make_fixture()
+        original = next((artifacts / "python-wheel-linux").glob("*.whl"))
+        first, second = CONTRACT["python-wheel-linux"]
+        for index, aliases in enumerate([
+            [first], [first, first], [second, first, second],
+            [first, second, "linux_x86_64"], [first, "manylinux2014_aarch64"],
+        ]):
+            with self.subTest(aliases=aliases):
+                name = original.name.replace(f"{first}.{second}", ".".join(aliases))
+                wheel = original.rename(original.with_name(name))
+                result = self.run_validator("1.2.3", artifacts, output / str(index))
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("expected example_core", result.stderr)
+                wheel.rename(original)
+
+    def test_rejects_repeated_platforms_in_the_contract(self) -> None:
+        artifacts, output = self.make_fixture()
+        contract = dict(CONTRACT)
+        contract["python-wheel-linux"] = CONTRACT["python-wheel-linux"] * 2
+        result = self.run_validator("1.2.3", artifacts, output, contract)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("repeats a platform tag", result.stderr)
+
     def test_rejects_an_extra_artifact(self) -> None:
         artifacts, output = self.make_fixture()
         (artifacts / "python-wheel-extra").mkdir()
@@ -107,9 +141,8 @@ class WheelValidatorTest(unittest.TestCase):
 
     def test_rejects_duplicate_destination_filenames(self) -> None:
         artifacts, output = self.make_fixture()
-        duplicate_contract = {
-            artifact: CONTRACT["python-wheel-linux"] for artifact in CONTRACT
-        }
+        duplicate_contract = dict(CONTRACT)
+        duplicate_contract["python-wheel-macos"] = list(reversed(CONTRACT["python-wheel-linux"]))
         result = self.run_validator("1.2.3", artifacts, output, duplicate_contract)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("multiple artifacts resolve", result.stderr)

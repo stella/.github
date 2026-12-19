@@ -26,19 +26,23 @@ def regular_file(path: Path) -> bool:
 def validate_wheel(
     wheel: Path,
     *,
-    expected_filename: str,
+    expected_stem: str,
     expected_project: str,
     expected_version: str,
-    expected_tags: set[str],
+    platforms: list[str],
 ) -> None:
-    if wheel.name != expected_filename:
-        fail(f"expected {expected_filename}, found {wheel.name}")
+    prefix = f"{expected_stem}-cp311-abi3-"
+    # Compressed platform aliases can appear in either order. Compare the
+    # whole list so a repeated alias cannot substitute for a missing one.
+    if not wheel.stem.startswith(prefix) or sorted(wheel.stem[len(prefix):].split(".")) != platforms:
+        fail(f"expected {prefix}{'.'.join(platforms)}.whl, found {wheel.name}")
+    expected_tags = {f"cp311-abi3-{tag}" for tag in platforms}
     if not regular_file(wheel):
         fail(f"wheel must be a regular, non-symlink file: {wheel}")
 
     with zipfile.ZipFile(wheel) as archive:
         names = archive.namelist()
-        dist_info = f"{expected_filename.split('-cp311-abi3-', 1)[0]}.dist-info"
+        dist_info = f"{expected_stem}.dist-info"
         metadata_name = f"{dist_info}/METADATA"
         wheel_name = f"{dist_info}/WHEEL"
         if names.count(metadata_name) != 1 or names.count(wheel_name) != 1:
@@ -105,18 +109,21 @@ def main() -> None:
         wheels = [path for path in entries if path.suffix == ".whl"]
         if len(entries) != 1 or len(wheels) != 1:
             fail(f"{artifact_name} must contain exactly one wheel and no other entries")
-        filename_platforms = ".".join(platform_tags)
-        expected_filename = f"{distribution}-{version}-cp311-abi3-{filename_platforms}.whl"
-        if expected_filename in destination_names:
-            fail(f"multiple artifacts resolve to destination wheel {expected_filename}")
-        destination_names.add(expected_filename)
-        expected_tags = {f"cp311-abi3-{tag}" for tag in platform_tags}
+        if any(not isinstance(tag, str) or not tag or "." in tag for tag in platform_tags):
+            fail(f"{artifact_name} must declare individual platform tags")
+        if len(set(platform_tags)) != len(platform_tags):
+            fail(f"{artifact_name} repeats a platform tag")
+        platforms = sorted(platform_tags)
+        destination = ".".join(platforms)
+        if destination in destination_names:
+            fail(f"multiple artifacts resolve to destination wheel {destination}")
+        destination_names.add(destination)
         validate_wheel(
             wheels[0],
-            expected_filename=expected_filename,
+            expected_stem=f"{distribution}-{version}",
             expected_project=project,
             expected_version=version,
-            expected_tags=expected_tags,
+            platforms=platforms,
         )
         shutil.copyfile(wheels[0], output / wheels[0].name)
 
