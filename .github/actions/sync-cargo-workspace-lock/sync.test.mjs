@@ -109,12 +109,44 @@ const fixture = ({ inherited = true, lineEnding = "\n" } = {}) => {
   return { lock, lockfilePath, metadata, root };
 };
 
-test("discovers both Cargo inheritance spellings and only workspace members", () => {
+test("discovers dotted and inline Cargo inheritance and only workspace members", () => {
   const { metadata } = fixture();
   assert.deepEqual(discoverInheritedPackages(metadata), [
     { name: "dotted", version: "2.0.0" },
     { name: "inline", version: "2.0.0" },
   ]);
+});
+
+test("synchronizes a generated version table without inheriting adjacent tables", () => {
+  const { metadata, lockfilePath } = fixture();
+  writeFileSync(
+    metadata.packages[0].manifest_path,
+    [
+      "[package]",
+      'name = "dotted"',
+      "",
+      "[package.version] # inherited",
+      "workspace = true",
+      "",
+      "[package.edition]",
+      "workspace = true",
+    ].join("\r\n"),
+  );
+  writeFileSync(
+    metadata.packages[1].manifest_path,
+    '[package]\nname = "inline"\nversion = "2.0.0"\n[package.edition]\nworkspace = true\n',
+  );
+  writeFileSync(
+    metadata.packages[2].manifest_path,
+    '[package]\nname = "explicit"\nversion = "7.7.7"\n[package.metadata.version]\nworkspace = true\n',
+  );
+  assert.deepEqual(discoverInheritedPackages(metadata), [
+    { name: "dotted", version: "2.0.0" },
+  ]);
+  const options = { manifestPath: "unused", lockfilePath, metadata };
+  assert.throws(() => synchronizeWorkspace({ ...options, mode: "check" }), /dotted:/);
+  assert.equal(synchronizeWorkspace({ ...options, mode: "write" }).changed, true);
+  assert.equal(synchronizeWorkspace({ ...options, mode: "check" }).changed, false);
 });
 
 for (const lineEnding of ["\n", "\r\n"]) {
