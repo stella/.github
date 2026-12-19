@@ -7,6 +7,14 @@ const rustToolchain = workflow.match(/^      RUSTUP_TOOLCHAIN: (\d+\.\d+\.\d+)$/
 assert.ok(rustToolchain, "publishing workflow declares an exact Rust version");
 const publisher = readFileSync(new URL("../tools/publish-crate.sh", import.meta.url), "utf8");
 
+test("the publisher accepts the repository standard as its default Rust toolchain", () => {
+  const standard = JSON.parse(readFileSync(new URL("../../repo-standard/toolchain.json", import.meta.url), "utf8"));
+  const input = workflow.match(/^      rust-toolchain:\n(?:        [^\n]*\n)*?        default: ([^\n]+)$/m);
+  assert.equal(input?.[1], standard.rust);
+  assert.equal(rustToolchain, standard.rust);
+  assert.match(workflow, /if \[ "\$RUST_TOOLCHAIN" != "\$RUSTUP_TOOLCHAIN" \]; then/);
+});
+
 test("crate packaging is isolated from publishing credentials", () => {
   const packageJob = workflow.slice(workflow.indexOf("  package:"), workflow.indexOf("  attest:"));
   const publishJob = workflow.slice(workflow.indexOf("  publish:"));
