@@ -56,6 +56,9 @@ Organization-wide GitHub configurations, reusable workflows, and templates.
 
 ### Rust NAPI Typecheck
 
+Both scopes run the caller's `version:check` script with the Bun version from
+`package.json` before installing dependencies. Keep the script self-contained.
+
 Set `typecheck: true` on a trusted `rust-napi-ci.yml` caller to run
 `bun run check:toolchain`, `bun run typecheck`, and a seeded-error rejection
 probe on every call. The caller must provide the `typecheck` and

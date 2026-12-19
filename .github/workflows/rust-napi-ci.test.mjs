@@ -268,6 +268,16 @@ test("the pull-request scope runs exactly one Ubuntu job and skips every other j
   assert.equal(workflow.match(/inputs.scope == 'pr'/gu).length, 1);
 });
 
+test("both scopes run the caller's version check with its pinned Bun before installing dependencies", () => {
+  for (const section of [sectionFor("version-check"), pr]) {
+    const setup = section.indexOf("bun-version-file: package.json");
+    const check = section.indexOf("run: bun run version:check");
+    const install = section.indexOf("bun install");
+    assert.ok(setup >= 0 && check > setup);
+    assert.ok(install === -1 || check < install);
+  }
+});
+
 test("the pull-request job mirrors every full-scope check command", () => {
   const mirrored = ["version-check", "lint", "typecheck", "rust-checks", "test", "runtime-compat"]
     .flatMap((id) => runCommands(sectionFor(id)))

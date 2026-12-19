@@ -92,7 +92,10 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ inputs.node-version }}
-      - run: node scripts/version-sync.mjs check
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version-file: package.json
+      - run: bun run version:check
 
   lint:
     name: Lint
@@ -567,11 +570,11 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ inputs.node-version }}
-      - run: node scripts/version-sync.mjs check
       - uses: stella/.github/actions/package-publisher-check@main
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version-file: package.json
+      - run: bun run version:check
       - name: Install dependencies
         env:
           INSTALL_IGNORE_SCRIPTS: ${{ inputs.install-ignore-scripts }}
