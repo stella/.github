@@ -67,6 +67,11 @@ are not screened. First-party `stella-` and `stella_` crates may also use
 `branch` query when `Cargo.lock` pins the source to a full 40-character lowercase
 commit; these immutable sources do not need an exception or release-age check.
 
+A third-party crate that is not on crates.io is admitted commit by commit in
+`ADMITTED_CARGO_GIT_SOURCES` (`ecosystems.ts`). `Cargo.lock` must name exactly
+that repository and commit (`?rev=<commit>#<commit>`), and the release must be
+five days old; before that, each crate needs an exception.
+
 ## Exceptions and pruning
 
 For a security hotfix, add the exact `"name@version"` with

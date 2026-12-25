@@ -593,6 +593,43 @@ describe("Cargo quarantine", () => {
       }).errors,
     ).toEqual([]);
   });
+  test("accepts an admitted git commit once its release is five days old", () => {
+    const commit = "073867bc060e92b60db8003161f83003710ba6e4";
+    const errors = (source: string, now: string, excludes = "excludes = []") =>
+      checkCargoPolicy({
+        quarantine: excludes,
+        config: '[registry]\nglobal-min-publish-age = "5 days"',
+        lockfiles: new Map([["Cargo.lock", cargoGitLock("reader-core", source)]]),
+        now: new Date(now),
+      }).errors.join("\n");
+    const admitted = `git+https://github.com/anomalyco/darkline?rev=${commit}#${commit}`;
+    const old = "2026-12-30T03:27:17.000Z";
+    expect(errors(admitted, old)).toBe("");
+    expect(errors(admitted, "2026-12-30T03:27:16.999Z")).toContain(
+      "released less than five days ago",
+    );
+    expect(
+      errors(
+        admitted,
+        "2026-12-26T00:00:00.000Z",
+        `excludes = [\n  "reader-core@1.0.0", # quarantine-expires: ${old}\n]`,
+      ),
+    ).toBe("");
+    const other = "50798ef8f962f41e2cba1539e85b8f41605a7e71";
+    for (const source of [
+      `git+https://github.com/anomalyco/darkline?rev=${other}#${other}`,
+      `git+https://github.com/anomalyco/darkline?rev=${commit}#${other}`,
+      `git+https://github.com/anomalyco/darkline?tag=v1.5.16#${commit}`,
+      `git+https://github.com/anomalyco/darkline?branch=main#${commit}`,
+      `git+https://github.com/anomalyco/darkline#${commit}`,
+      `git+https://github.com/anomalyco/darkline-x?rev=${commit}#${commit}`,
+      `git+https://github.com/other/darkline?rev=${commit}#${commit}`,
+      `git+http://github.com/anomalyco/darkline?rev=${commit}#${commit}`,
+    ])
+      expect(errors(source, "2027-06-01T00:00:00.000Z")).toContain(
+        "unsupported source",
+      );
+  });
   test("does not release-age screen pinned first-party git crates", async () => {
     const commit = "50798ef8f962f41e2cba1539e85b8f41605a7e71";
     const result = await checkNewCargoReleaseAges({
