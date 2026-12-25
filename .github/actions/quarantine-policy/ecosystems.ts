@@ -16,7 +16,28 @@ export type CargoSource =
   | { kind: "crates-io" }
   | { kind: "path" }
   | { kind: "first-party-git"; repository: string; commit: string }
+  | { kind: "admitted-git"; source: string; releasedAt: string }
   | { kind: "unsupported"; source: string };
+
+/**
+ * Third-party crates that are not on crates.io, each admitted at one commit.
+ * `releasedAt` is when GitHub published the release of that commit; the source
+ * passes without an exception once that is five days ago. A tag or a release
+ * can be moved to other code, so neither is looked up: a new version is a
+ * reviewed change of this list.
+ */
+const ADMITTED_CARGO_GIT_SOURCES: ReadonlyMap<string, string> = new Map(
+  [
+    {
+      repository: "anomalyco/darkline",
+      commit: "073867bc060e92b60db8003161f83003710ba6e4", // v1.5.16
+      releasedAt: "2026-12-25T03:27:17.000Z",
+    },
+  ].map(({ repository, commit, releasedAt }) => [
+    `git+https://github.com/${repository}?rev=${commit}#${commit}`,
+    releasedAt,
+  ]),
+);
 
 const CARGO_REGISTRY_SOURCES = new Set([
   "registry+https://github.com/rust-lang/crates.io-index",
@@ -31,6 +52,9 @@ export const classifyCargoSource = (
 ): CargoSource => {
   if (source === undefined) return { kind: "path" };
   if (CARGO_REGISTRY_SOURCES.has(source)) return { kind: "crates-io" };
+  const releasedAt = ADMITTED_CARGO_GIT_SOURCES.get(source);
+  if (releasedAt !== undefined)
+    return { kind: "admitted-git", source, releasedAt };
   const match = FIRST_PARTY_CARGO_GIT_SOURCE.exec(source);
   const repository = match?.groups?.repository;
   const commit = match?.groups?.commit;
@@ -476,6 +500,15 @@ export const checkCargoPolicy = ({
       const source = classifyCargoSource(pkg.name, pkg.source);
       if (source.kind === "unsupported" && !excludes.has(key))
         errors.push(`${file} ${key} uses unsupported source ${source.source}`);
+      if (
+        source.kind === "admitted-git" &&
+        !excludes.has(key) &&
+        now.getTime() - Date.parse(source.releasedAt) <
+          REQUIRED_RELEASE_AGE_SECONDS * 1000
+      )
+        errors.push(
+          `${file} ${key} uses ${source.source}, released less than five days ago`,
+        );
     }
   for (const entry of marked.entries) {
     const firstParty =
