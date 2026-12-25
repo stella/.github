@@ -81,6 +81,11 @@ for i in "${!PUBLISH_QUEUE[@]}"; do
   PUBLISH_QUEUE[i]=$(realpath "${PUBLISH_QUEUE[$i]}")
 done
 
+# Check the whole queue before publishing anything: npm versions are immutable,
+# so a package that cannot load must not reach the registry.
+node --experimental-vm-modules --no-warnings \
+  "$(dirname "${BASH_SOURCE[0]}")/../npm-declared-imports/check.mjs" "${PUBLISH_QUEUE[@]}"
+
 # Per-tarball publish routine. Shared by both single and multi modes.
 PKG_JSON_FILE="${RUNNER_TEMP:-/tmp}/npm-publish-hardened-pkg-$$.json"
 trap 'rm -f "${PKG_JSON_FILE}"' EXIT

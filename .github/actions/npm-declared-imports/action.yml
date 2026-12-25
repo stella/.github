@@ -1,0 +1,20 @@
+name: Check declared npm imports
+description: >
+  Fail when a published file imports a package that its package.json does not
+  declare. Such a package works beside a hoisted copy and fails to load under an
+  isolated install. Run it after the build; `npm-publish-hardened` runs the same
+  check on every tarball before publishing.
+
+inputs:
+  packages:
+    description: Newline-separated built package directories or packed .tgz paths.
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Check declared imports
+      shell: bash
+      env:
+        PACKAGES: ${{ inputs.packages }}
+      run: node --experimental-vm-modules --no-warnings "$GITHUB_ACTION_PATH/check.mjs"
