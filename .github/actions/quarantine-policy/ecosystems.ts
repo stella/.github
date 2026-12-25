@@ -503,8 +503,11 @@ export const checkCargoPolicy = ({
       if (
         source.kind === "admitted-git" &&
         !excludes.has(key) &&
-        now.getTime() - Date.parse(source.releasedAt) <
+        // Written so that a date that does not parse is refused.
+        !(
+          now.getTime() - Date.parse(source.releasedAt) >=
           REQUIRED_RELEASE_AGE_SECONDS * 1000
+        )
       )
         errors.push(
           `${file} ${key} uses ${source.source}, released less than five days ago`,
