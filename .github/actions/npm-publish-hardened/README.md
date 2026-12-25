@@ -36,6 +36,14 @@ bootstrap instructions:
 Transient registry errors during the preflight only warn — the
 publish loop has its own retries.
 
+## Declared imports
+
+Every tarball in the queue then goes through
+[`npm-declared-imports`](../npm-declared-imports/action.yml): a published
+file that imports a package its `package.json` does not declare fails the
+run before anything is published. Run that action on the built packages in
+pull request CI to see the same result earlier.
+
 ## What it does
 
 1. Hard-fails if `NPM_TOKEN` or `NODE_AUTH_TOKEN` is in the

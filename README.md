@@ -36,6 +36,7 @@ Organization-wide GitHub configurations, reusable workflows, and templates.
 | `provenance-check` | Install `stella/provenance` and verify committed provenance artifacts |
 | `changeset-policy` | Require valid release intent for caller-declared package paths |
 | `ci-plan` | Plan a CI run: suite depth, merge-group trust, and the areas a change selects |
+| `npm-declared-imports` | Reject published files that import undeclared packages |
 | `npm-publish-hardened` | Publish pre-packed npm tarballs through trusted publishing |
 | `sync-cargo-workspace-lock` | Synchronize inherited Cargo workspace versions in Cargo.lock |
 | `signed-commit` | Commit working-tree changes through the GitHub API (signed by GitHub) and keep one refresh pull request open |
