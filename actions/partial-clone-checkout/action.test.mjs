@@ -7,10 +7,10 @@ import test from "node:test";
 
 const actionUrl = new URL("./action.yml", import.meta.url);
 const checkoutSha = "3d3c42e5aac5ba805825da76410c181273ba90b1";
-const stallLimit = {
-  GIT_HTTP_LOW_SPEED_LIMIT: "1",
-  GIT_HTTP_LOW_SPEED_TIME: "60",
-};
+const stallLimits = [
+  { GIT_HTTP_LOW_SPEED_LIMIT: "1000", GIT_HTTP_LOW_SPEED_TIME: "60" },
+  { GIT_HTTP_LOW_SPEED_LIMIT: "1", GIT_HTTP_LOW_SPEED_TIME: "60" },
+];
 const inputs = [
   "repository",
   "ref",
@@ -47,9 +47,9 @@ const assertCheckoutContract = (source) => {
   assert.deepEqual(Object.keys(action.inputs), inputs);
 
   const [first, retry, verify] = action.runs.steps;
+  assert.deepEqual([first.env, retry.env], stallLimits);
   for (const step of [first, retry]) {
     assert.equal(step.uses, `actions/checkout@${checkoutSha}`);
-    assert.deepEqual(step.env, stallLimit);
     assert.equal(step.with.filter, "blob:none");
     for (const input of inputs) {
       assert.equal(step.with[input], `\${{ inputs.${input} }}`);
@@ -97,8 +97,11 @@ test("the trusted directory names the workspace root without a trailing slash", 
   assert.doesNotMatch(verify.run, /directory="\$GITHUB_WORKSPACE\/\$CHECKOUT_PATH"/u);
 });
 
-test("git ends a request the server never answers", { timeout: 30_000 }, async (t) => {
-  const server = createServer(() => {});
+// Runs git against the handler with an attempt's own variables and a shorter
+// wait: the names come from action.yml, so one git does not read leaves the
+// request hanging.
+const listRemote = async (t, handler, attempt, signal = t.signal) => {
+  const server = createServer(handler);
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
   t.after(() => {
@@ -106,23 +109,42 @@ test("git ends a request the server never answers", { timeout: 30_000 }, async (
     server.close();
   });
 
-  // The action's own variables with a shorter wait: the names come from
-  // action.yml, so one git does not read leaves the request hanging.
-  const [first] = parse(readFileSync(actionUrl, "utf8")).runs.steps;
-  const declared = Object.entries(first.env);
+  const declared = Object.entries(parse(readFileSync(actionUrl, "utf8")).runs.steps[attempt].env);
   const shortened = declared.map(([name, value]) => [name, value === "60" ? "1" : value]);
   assert.equal(shortened.filter(([, value], index) => value !== declared[index][1]).length, 1);
-  const { error, stderr } = await new Promise((resolve) => {
+  return new Promise((resolve) => {
     execFile(
       "git",
       ["ls-remote", `http://127.0.0.1:${server.address().port}/repository`],
-      {
-        env: { ...process.env, ...Object.fromEntries(shortened), LC_ALL: "C" },
-        signal: t.signal,
-      },
+      { env: { ...process.env, ...Object.fromEntries(shortened), LC_ALL: "C" }, signal },
       (error, stdout, stderr) => resolve({ error, stderr }),
     );
   });
+};
+
+for (const attempt of [0, 1]) {
+  test(`attempt ${attempt + 1} ends a request the server never answers`, { timeout: 30_000 }, async (t) => {
+    const { error, stderr } = await listRemote(t, () => {}, attempt);
+    assert.equal(error?.code, 128);
+    assert.match(stderr, /Operation too slow/u);
+  });
+}
+
+// Far more than a real keepalive sends, and still far below a transfer.
+const keepalives = (request, response) => {
+  response.writeHead(200, { "content-type": "application/x-git-upload-pack-advertisement" });
+  const timer = setInterval(() => response.write("0005\u0002"), 100);
+  response.on("close", () => clearInterval(timer));
+};
+
+test("the first attempt ends a request that only receives keepalives", { timeout: 30_000 }, async (t) => {
+  const { error, stderr } = await listRemote(t, keepalives, 0);
   assert.equal(error?.code, 128);
   assert.match(stderr, /Operation too slow/u);
+});
+
+test("the last attempt waits while keepalives arrive", { timeout: 30_000 }, async (t) => {
+  const { error, stderr } = await listRemote(t, keepalives, 1, AbortSignal.timeout(5000));
+  assert.equal(error?.code, "ABORT_ERR");
+  assert.doesNotMatch(stderr, /Operation too slow/u);
 });

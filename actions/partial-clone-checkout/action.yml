@@ -92,13 +92,13 @@ runs:
       id: checkout
       continue-on-error: true
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      # Once connected, git ends a request that receives nothing for this long,
-      # so the next attempt can run. A slow transfer that still moves is not
-      # affected, nor is a server preparing a large pack: git sends a keepalive
-      # every 5 seconds. Connecting keeps libcurl's own limit of five minutes.
+      # Git ends a request that stays below this speed for this long, so the
+      # next attempt can run. A waiting server still sends a 5-byte keepalive
+      # every 5 seconds, so a limit of 1 byte per second never ends that wait.
+      # Connecting keeps libcurl's own limit of five minutes.
       # Git reads these from the environment; nothing is written to its config.
       env:
-        GIT_HTTP_LOW_SPEED_LIMIT: "1" # bytes per second
+        GIT_HTTP_LOW_SPEED_LIMIT: "1000" # bytes per second
         GIT_HTTP_LOW_SPEED_TIME: "60" # seconds
       with:
         repository: ${{ inputs.repository }}
@@ -127,6 +127,8 @@ runs:
       id: retry
       if: steps.checkout.outcome == 'failure'
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # The last attempt waits for a server that needs long to prepare a pack:
+      # keepalives count, only a connection that receives nothing ends.
       env:
         GIT_HTTP_LOW_SPEED_LIMIT: "1" # bytes per second
         GIT_HTTP_LOW_SPEED_TIME: "60" # seconds
