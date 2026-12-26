@@ -53,6 +53,24 @@ const runCli = (root, bunRoots) => {
   };
 };
 
+test("the self-hosted startup allowance leaves enforcement steps bounded", () => {
+  const workflow = parseYaml(fileURLToPath(new URL("quarantine-policy.yml", import.meta.url)));
+  const job = workflow.jobs.enforce;
+  const labels = job["runs-on"].slice(3, -2).trim();
+  const budget = job["timeout-minutes"].match(
+    /^\$\{\{ contains\((.+), 'self-hosted'\) && (\d+) \|\| (\d+) \}\}$/,
+  );
+  assert.ok(budget);
+  assert.equal(budget[1], labels);
+  assert.ok(Number(budget[2]) > Number(budget[3]));
+  assert.equal(Number(budget[3]), 10);
+  const checks = job.steps.filter((step) => step.name?.startsWith("Enforce "));
+  assert.equal(checks.length, 2);
+  for (const step of checks) {
+    assert.equal(step["timeout-minutes"], Number(budget[3]), step.name);
+  }
+});
+
 test("workflow Bun root defaults drive automatic CLI discovery", () => {
   assert.deepEqual(defaults, ["", ""], "both workflows must default to empty");
 
