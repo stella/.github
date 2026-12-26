@@ -6,6 +6,7 @@ import {
   exactTimestamp,
   isChangeEvent,
   pathEntryExists,
+  collapseEmptyList,
   pruneExpiredExcludes,
   REQUIRED_RELEASE_AGE_SECONDS,
   type CheckResult,
@@ -720,10 +721,13 @@ export const pruneRepositoryExcludes = ({
     if (expired.length > 0) {
       writeFileSync(
         path.join(root, file),
-        source
-          .split("\n")
-          .filter((line) => !expiredLines.has(line))
-          .join("\n"),
+        collapseEmptyList(
+          source
+            .split("\n")
+            .filter((line) => !expiredLines.has(line))
+            .join("\n"),
+          key,
+        ),
       );
     }
     count += expired.length;

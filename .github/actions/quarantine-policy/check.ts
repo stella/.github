@@ -326,6 +326,13 @@ export const checkQuarantinePolicy = ({
   return { errors, warnings };
 };
 
+/** Writes an emptied TOML list as `[]`, the form the callers' formatter keeps. */
+export const collapseEmptyList = (source: string, key: string): string =>
+  source.replace(
+    new RegExp(`^([ \\t]*${key}[ \\t]*=[ \\t]*)\\[\\s*\\]`, "mu"),
+    "$1[]",
+  );
+
 export const pruneExpiredExcludes = ({
   bunfig,
   now,
@@ -354,7 +361,10 @@ export const pruneExpiredExcludes = ({
     })
     .join("\n");
   return {
-    bunfig: bunfig.slice(0, range.start) + block + bunfig.slice(range.end),
+    bunfig: collapseEmptyList(
+      bunfig.slice(0, range.start) + block + bunfig.slice(range.end),
+      "minimumReleaseAgeExcludes",
+    ),
     pruned,
   };
 };
