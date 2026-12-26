@@ -323,7 +323,7 @@ jobs:
           else
             bun install --frozen-lockfile
           fi
-      - uses: stella/.github/actions/provenance-check@a4f213c17b1859653b66b5cecb061c02bc8ea656
+      - uses: stella/.github/actions/provenance-check@3696140ee165bd795c038c15e48d33806a8856ac
         with:
           provenance-version: ${{ inputs.provenance-version }}
 
@@ -657,7 +657,7 @@ jobs:
         env:
           RUSTDOCFLAGS: -Dwarnings
       - if: inputs.provenance-changed == 'true'
-        uses: stella/.github/actions/provenance-check@a4f213c17b1859653b66b5cecb061c02bc8ea656
+        uses: stella/.github/actions/provenance-check@3696140ee165bd795c038c15e48d33806a8856ac
         with:
           provenance-version: ${{ inputs.provenance-version }}
       # Build WASM first so the native build's loader wins, as it does when
