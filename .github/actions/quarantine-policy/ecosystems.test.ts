@@ -248,6 +248,33 @@ test("reports a dangling repository .npmrc symlink", () => {
   }
 });
 
+test("writes a list whose last entry expired as an empty array", () => {
+  const root = mkdtempSync(join(tmpdir(), "quarantine-prune-"));
+  try {
+    mkdirSync(join(root, ".cargo"));
+    const marker =
+      '"old@1.0.0", # quarantine-expires: 2026-08-20T00:00:00.000Z';
+    writeFileSync(
+      join(root, "bunfig.toml"),
+      `[install]\nminimumReleaseAgeExcludes = [\n  ${marker}\n]\n`,
+    );
+    writeFileSync(
+      join(root, ".cargo/quarantine.toml"),
+      `# Admitted early.\nexcludes = [\n  ${marker}\n]\n`,
+    );
+    expect(pruneRepositoryExcludes({ root, now: NOW })).toBe(2);
+    expect(readFileSync(join(root, "bunfig.toml"), "utf8")).toBe(
+      "[install]\nminimumReleaseAgeExcludes = []\n",
+    );
+    expect(readFileSync(join(root, ".cargo/quarantine.toml"), "utf8")).toBe(
+      "# Admitted early.\nexcludes = []\n",
+    );
+    expect(pruneRepositoryExcludes({ root, now: NOW })).toBe(0);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("prunes expired entries from all ecosystem files", () => {
   const root = mkdtempSync(join(tmpdir(), "quarantine-prune-"));
   try {
