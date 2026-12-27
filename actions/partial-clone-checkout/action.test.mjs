@@ -12,7 +12,8 @@ const stallLimits = [
   { GIT_HTTP_LOW_SPEED_LIMIT: "1", GIT_HTTP_LOW_SPEED_TIME: "60" },
 ];
 const attemptMark = "${{ steps.limit.outputs.mark }}";
-// Inputs of actions/checkout, passed on by both attempts.
+const secondMark = "${{ steps.limit-second.outputs.mark }}";
+// Inputs of actions/checkout, passed on by every attempt.
 const inputs = [
   "repository",
   "ref",
@@ -47,18 +48,33 @@ const parse = (source) => JSON.parse(
 
 const assertCheckoutContract = (source) => {
   const action = parse(source);
-  assert.deepEqual(Object.keys(action.inputs), [...inputs, "first-attempt-timeout-seconds"]);
+  assert.deepEqual(Object.keys(action.inputs), [
+    ...inputs,
+    "first-attempt-timeout-seconds",
+    "second-attempt-timeout-seconds",
+  ]);
 
-  const [limit, first, endLimit, retry, verify] = action.runs.steps;
-  assert.deepEqual([first.env, retry.env], [
+  const [limit, first, endLimit, limitSecond, retry, endSecond, last, verify] = action.runs.steps;
+  assert.deepEqual([first.env, retry.env, last.env], [
     { ...stallLimits[0], CHECKOUT_ATTEMPT: attemptMark },
+    { ...stallLimits[1], CHECKOUT_ATTEMPT: secondMark },
     stallLimits[1],
   ]);
-  for (const step of [limit, endLimit]) assert.equal(step["continue-on-error"], true);
+  assert.equal(limitSecond.id, "limit-second");
+  assert.equal(limitSecond.run, limit.run);
+  assert.equal(limitSecond.env.LIMIT_SECONDS, "${{ inputs.second-attempt-timeout-seconds }}");
+  assert.equal(
+    limitSecond.if,
+    "steps.checkout.outcome == 'failure' && runner.os == 'Linux' && inputs.second-attempt-timeout-seconds != '0'",
+  );
+  assert.equal(endSecond.run, endLimit.run);
+  assert.equal(endSecond.if, "always() && steps.limit-second.outputs.mark != ''");
+  assert.equal(endSecond.env.MARK, secondMark);
+  for (const step of [limit, endLimit, limitSecond, endSecond]) assert.equal(step["continue-on-error"], true);
   assert.equal(limit.id, "limit");
   assert.equal(limit.if, "runner.os == 'Linux' && inputs.first-attempt-timeout-seconds != '0'");
   assert.equal(endLimit.if, "always() && steps.limit.outputs.mark != ''");
-  for (const step of [first, retry]) {
+  for (const step of [first, retry, last]) {
     assert.equal(step.uses, `actions/checkout@${checkoutSha}`);
     for (const input of inputs) {
       assert.equal(step.with[input], `\${{ inputs.${input} }}`);
@@ -68,6 +84,17 @@ const assertCheckoutContract = (source) => {
 
   assert.equal(first["continue-on-error"], true);
   assert.equal(retry.if, "steps.checkout.outcome == 'failure'");
+  // Only the last attempt may fail the action.
+  assert.equal(retry["continue-on-error"], true);
+  assert.equal(last.if, "steps.retry.outcome == 'failure'");
+  assert.equal(last["continue-on-error"], undefined);
+  for (const name of ["ref", "commit"]) {
+    assert.equal(
+      action.outputs[name].value,
+      `\${{ steps.last.outputs.${name} || steps.retry.outputs.${name} || steps.checkout.outputs.${name} }}`,
+    );
+  }
+  assert.match(verify.env.LAST_COMMIT, /steps\.last\.outputs\.commit/u);
   assert.match(verify.env.FIRST_COMMIT, /steps\.checkout\.outputs\.commit/u);
   assert.match(verify.env.RETRY_COMMIT, /steps\.retry\.outputs\.commit/u);
   assert.match(
@@ -76,7 +103,7 @@ const assertCheckoutContract = (source) => {
   );
 };
 
-test("both checkout attempts pass the complete pinned partial-clone contract", () => {
+test("all three checkout attempts pass the complete pinned partial-clone contract", () => {
   assertCheckoutContract(readFileSync(actionUrl, "utf8"));
 });
 
@@ -100,18 +127,19 @@ test("file contents are left out unless a caller sets another filter", () => {
   assert.equal(parse(readFileSync(actionUrl, "utf8")).inputs.filter.default, "blob:none");
 });
 
-test("only the first attempt carries the mark of the time limit", () => {
+test("the last attempt carries no mark of a time limit", () => {
   const source = readFileSync(actionUrl, "utf8").replace(
-    'GIT_HTTP_LOW_SPEED_LIMIT: "1" # bytes per second',
+    /(?<=id: last[\s\S]*?)GIT_HTTP_LOW_SPEED_LIMIT: "1" # bytes per second/u,
     `$&\n        CHECKOUT_ATTEMPT: ${attemptMark.replaceAll("$", "$$$$")}`,
   );
   assert.throws(() => assertCheckoutContract(source), assert.AssertionError);
 });
 
 test("the time limit leaves a normal checkout room and can be changed", () => {
-  const input = parse(readFileSync(actionUrl, "utf8")).inputs["first-attempt-timeout-seconds"];
-  assert.equal(input.default, "120");
-  assert.match(input.description, /"0" switches the limit off/u);
+  const { inputs: declared } = parse(readFileSync(actionUrl, "utf8"));
+  assert.equal(declared["first-attempt-timeout-seconds"].default, "120");
+  assert.match(declared["first-attempt-timeout-seconds"].description, /"0" switches the limit off/u);
+  assert.equal(declared["second-attempt-timeout-seconds"].default, "180");
 });
 
 test("a time that is not a number of seconds only warns", () => {
@@ -123,6 +151,25 @@ test("a time that is not a number of seconds only warns", () => {
     });
     assert.match(output, /^::warning::/u);
   }
+});
+
+test("the commit to verify comes from the attempt that succeeded", () => {
+  const verify = parse(readFileSync(actionUrl, "utf8")).runs.steps.at(-1);
+  const choose = verify.run.slice(0, verify.run.indexOf("# actions/checkout trusts"));
+  const chosen = (first, retry) => execFileSync("bash", ["-c", `${choose}\necho "$expected"`], {
+    encoding: "utf8",
+    env: {
+      PATH: process.env.PATH,
+      FIRST_OUTCOME: first,
+      RETRY_OUTCOME: retry,
+      FIRST_COMMIT: "one",
+      RETRY_COMMIT: "two",
+      LAST_COMMIT: "three",
+    },
+  }).trim();
+  assert.equal(chosen("success", "skipped"), "one");
+  assert.equal(chosen("failure", "success"), "two");
+  assert.equal(chosen("failure", "failure"), "three");
 });
 
 test("the trusted directory names the workspace root without a trailing slash", () => {
@@ -161,7 +208,7 @@ const listRemote = async (t, handler, id, signal = t.signal) => {
   });
 };
 
-for (const id of ["checkout", "retry"]) {
+for (const id of ["checkout", "retry", "last"]) {
   test(`the ${id} attempt ends a request the server never answers`, { timeout: 30_000 }, async (t) => {
     const { error, stderr } = await listRemote(t, () => {}, id);
     assert.equal(error?.code, 128);
@@ -182,8 +229,10 @@ test("the first attempt ends a request that only receives keepalives", { timeout
   assert.match(stderr, /Operation too slow/u);
 });
 
-test("the last attempt waits while keepalives arrive", { timeout: 30_000 }, async (t) => {
-  const { error, stderr } = await listRemote(t, keepalives, "retry", AbortSignal.timeout(5000));
-  assert.equal(error?.code, "ABORT_ERR");
-  assert.doesNotMatch(stderr, /Operation too slow/u);
-});
+for (const id of ["retry", "last"]) {
+  test(`the ${id} attempt waits while keepalives arrive`, { timeout: 30_000 }, async (t) => {
+    const { error, stderr } = await listRemote(t, keepalives, id, AbortSignal.timeout(5000));
+    assert.equal(error?.code, "ABORT_ERR");
+    assert.doesNotMatch(stderr, /Operation too slow/u);
+  });
+}
