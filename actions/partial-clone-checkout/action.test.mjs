@@ -34,6 +34,7 @@ const inputs = [
   "set-safe-directory",
   "github-server-url",
   "allow-unsafe-pr-checkout",
+  "filter",
 ];
 
 const parse = (source) => JSON.parse(
@@ -59,11 +60,10 @@ const assertCheckoutContract = (source) => {
   assert.equal(endLimit.if, "always() && steps.limit.outputs.mark != ''");
   for (const step of [first, retry]) {
     assert.equal(step.uses, `actions/checkout@${checkoutSha}`);
-    assert.equal(step.with.filter, "blob:none");
     for (const input of inputs) {
       assert.equal(step.with[input], `\${{ inputs.${input} }}`);
     }
-    assert.deepEqual(Object.keys(step.with).sort(), [...inputs, "filter"].sort());
+    assert.deepEqual(Object.keys(step.with).sort(), [...inputs].sort());
   }
 
   assert.equal(first["continue-on-error"], true);
@@ -94,6 +94,10 @@ test("reading the commit without trusting the directory violates the checkout co
     'git -C "$directory" rev-parse HEAD',
   );
   assert.throws(() => assertCheckoutContract(source), assert.AssertionError);
+});
+
+test("file contents are left out unless a caller sets another filter", () => {
+  assert.equal(parse(readFileSync(actionUrl, "utf8")).inputs.filter.default, "blob:none");
 });
 
 test("only the first attempt carries the mark of the time limit", () => {
