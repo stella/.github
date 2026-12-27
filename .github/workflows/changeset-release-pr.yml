@@ -138,7 +138,7 @@ jobs:
       - if: steps.lifecycle.outputs.may-update == 'true' && inputs.sync-cargo-inherited-lock
         name: Validate inherited Cargo lock versions
         id: cargo-sync
-        uses: stella/.github/.github/actions/sync-cargo-workspace-lock@3696140ee165bd795c038c15e48d33806a8856ac
+        uses: stella/.github/.github/actions/sync-cargo-workspace-lock@c0163c7385d93ac02739a2939c5a54f1dd8dc26e
         with:
           mode: check
           manifest: ${{ inputs.cargo-manifest }}
