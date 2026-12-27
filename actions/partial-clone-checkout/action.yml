@@ -1,5 +1,5 @@
 name: Partial-clone checkout with retry
-description: Check out a blobless partial clone, end stalled transfers and retry one failed checkout
+description: Check out a blobless partial clone by default, end stalled transfers and retry one failed checkout
 
 inputs:
   repository:
@@ -76,6 +76,15 @@ inputs:
     description: Whether trusted-context workflows may check out fork pull request code
     required: false
     default: "false"
+  filter:
+    description: >-
+      Objects the fetch leaves out, in the format of git's --filter. By default
+      file contents are left out and downloaded in a second round when files are
+      written. Set it to "" to fetch everything at once, which suits a checkout
+      of one commit with all its files. With sparse-checkout, actions/checkout
+      leaves file contents out even then.
+    required: false
+    default: "blob:none"
   first-attempt-timeout-seconds:
     description: >-
       Seconds after which a download of the first attempt is ended, so that the
@@ -140,7 +149,7 @@ runs:
         persist-credentials: ${{ inputs.persist-credentials }}
         path: ${{ inputs.path }}
         clean: ${{ inputs.clean }}
-        filter: blob:none
+        filter: ${{ inputs.filter }}
         sparse-checkout: ${{ inputs.sparse-checkout }}
         sparse-checkout-cone-mode: ${{ inputs.sparse-checkout-cone-mode }}
         fetch-depth: ${{ inputs.fetch-depth }}
@@ -183,7 +192,7 @@ runs:
         persist-credentials: ${{ inputs.persist-credentials }}
         path: ${{ inputs.path }}
         clean: ${{ inputs.clean }}
-        filter: blob:none
+        filter: ${{ inputs.filter }}
         sparse-checkout: ${{ inputs.sparse-checkout }}
         sparse-checkout-cone-mode: ${{ inputs.sparse-checkout-cone-mode }}
         fetch-depth: ${{ inputs.fetch-depth }}
