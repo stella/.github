@@ -76,6 +76,14 @@ inputs:
     description: Whether trusted-context workflows may check out fork pull request code
     required: false
     default: "false"
+  first-attempt-timeout-seconds:
+    description: >-
+      Seconds after which a download of the first attempt is ended, so that the
+      retry can start; the retry has no such limit. "0" switches the limit off.
+      Raise it for large Git LFS files. Works on Linux runners; elsewhere there
+      is no limit.
+    required: false
+    default: "120"
 
 outputs:
   ref:
@@ -88,6 +96,26 @@ outputs:
 runs:
   using: composite
   steps:
+    # A step of a composite action cannot have timeout-minutes, so a process
+    # beside the first attempt ends its downloads when their time is over.
+    # Without it the checkout runs as if there were no limit.
+    - name: Limit the first attempt
+      id: limit
+      if: runner.os == 'Linux' && inputs.first-attempt-timeout-seconds != '0'
+      continue-on-error: true
+      shell: bash
+      env:
+        LIMIT_SECONDS: ${{ inputs.first-attempt-timeout-seconds }}
+      run: |
+        if [[ ! "$LIMIT_SECONDS" =~ ^[1-9][0-9]{0,5}$ ]]; then
+          echo "::warning::first-attempt-timeout-seconds is not a whole number of seconds; the first attempt has no limit"
+          exit 0
+        fi
+        mark="$(mktemp -d "$RUNNER_TEMP/checkout-attempt-XXXXXX")" || exit 0
+        bash "$GITHUB_ACTION_PATH/limit-attempt.sh" "$mark" "$LIMIT_SECONDS" \
+          > "$mark/log" 2>&1 < /dev/null &
+        echo "mark=$mark" >> "$GITHUB_OUTPUT"
+
     - name: Checkout
       id: checkout
       continue-on-error: true
@@ -100,6 +128,7 @@ runs:
       env:
         GIT_HTTP_LOW_SPEED_LIMIT: "1000" # bytes per second
         GIT_HTTP_LOW_SPEED_TIME: "60" # seconds
+        CHECKOUT_ATTEMPT: ${{ steps.limit.outputs.mark }}
       with:
         repository: ${{ inputs.repository }}
         ref: ${{ inputs.ref }}
@@ -122,6 +151,17 @@ runs:
         set-safe-directory: ${{ inputs.set-safe-directory }}
         github-server-url: ${{ inputs.github-server-url }}
         allow-unsafe-pr-checkout: ${{ inputs.allow-unsafe-pr-checkout }}
+
+    # The process ends by itself with the attempt, or when its directory is gone.
+    - name: End the limit of the first attempt
+      if: always() && steps.limit.outputs.mark != ''
+      continue-on-error: true
+      shell: bash
+      env:
+        MARK: ${{ steps.limit.outputs.mark }}
+      run: |
+        cat "$MARK/log" || true
+        rm -rf "$MARK" || true
 
     - name: Retry checkout
       id: retry

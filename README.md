@@ -30,7 +30,7 @@ Organization-wide GitHub configurations, reusable workflows, and templates.
 
 | Action | Description |
 |--------|-------------|
-| `partial-clone-checkout` | Check out a blobless partial clone, end stalled transfers and retry one transient checkout failure |
+| `partial-clone-checkout` | Check out a blobless partial clone, end stalled transfers and downloads of the first attempt that take over two minutes (`first-attempt-timeout-seconds`, `"0"` switches this off), and retry one failed checkout |
 | `typescript-checks` | Setup pnpm, install deps, run lint + format + typecheck |
 | `notify-failure` | Send failure notification to Google Chat webhook |
 | `provenance-check` | Install `stella/provenance` and verify committed provenance artifacts |

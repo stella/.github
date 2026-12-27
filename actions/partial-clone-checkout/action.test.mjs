@@ -11,6 +11,8 @@ const stallLimits = [
   { GIT_HTTP_LOW_SPEED_LIMIT: "1000", GIT_HTTP_LOW_SPEED_TIME: "60" },
   { GIT_HTTP_LOW_SPEED_LIMIT: "1", GIT_HTTP_LOW_SPEED_TIME: "60" },
 ];
+const attemptMark = "${{ steps.limit.outputs.mark }}";
+// Inputs of actions/checkout, passed on by both attempts.
 const inputs = [
   "repository",
   "ref",
@@ -44,10 +46,17 @@ const parse = (source) => JSON.parse(
 
 const assertCheckoutContract = (source) => {
   const action = parse(source);
-  assert.deepEqual(Object.keys(action.inputs), inputs);
+  assert.deepEqual(Object.keys(action.inputs), [...inputs, "first-attempt-timeout-seconds"]);
 
-  const [first, retry, verify] = action.runs.steps;
-  assert.deepEqual([first.env, retry.env], stallLimits);
+  const [limit, first, endLimit, retry, verify] = action.runs.steps;
+  assert.deepEqual([first.env, retry.env], [
+    { ...stallLimits[0], CHECKOUT_ATTEMPT: attemptMark },
+    stallLimits[1],
+  ]);
+  for (const step of [limit, endLimit]) assert.equal(step["continue-on-error"], true);
+  assert.equal(limit.id, "limit");
+  assert.equal(limit.if, "runner.os == 'Linux' && inputs.first-attempt-timeout-seconds != '0'");
+  assert.equal(endLimit.if, "always() && steps.limit.outputs.mark != ''");
   for (const step of [first, retry]) {
     assert.equal(step.uses, `actions/checkout@${checkoutSha}`);
     assert.equal(step.with.filter, "blob:none");
@@ -87,6 +96,31 @@ test("reading the commit without trusting the directory violates the checkout co
   assert.throws(() => assertCheckoutContract(source), assert.AssertionError);
 });
 
+test("only the first attempt carries the mark of the time limit", () => {
+  const source = readFileSync(actionUrl, "utf8").replace(
+    'GIT_HTTP_LOW_SPEED_LIMIT: "1" # bytes per second',
+    `$&\n        CHECKOUT_ATTEMPT: ${attemptMark.replaceAll("$", "$$$$")}`,
+  );
+  assert.throws(() => assertCheckoutContract(source), assert.AssertionError);
+});
+
+test("the time limit leaves a normal checkout room and can be changed", () => {
+  const input = parse(readFileSync(actionUrl, "utf8")).inputs["first-attempt-timeout-seconds"];
+  assert.equal(input.default, "120");
+  assert.match(input.description, /"0" switches the limit off/u);
+});
+
+test("a time that is not a number of seconds only warns", () => {
+  const [limit] = parse(readFileSync(actionUrl, "utf8")).runs.steps;
+  for (const value of ["", "-1", "1.5", "2m", "$(id)"]) {
+    const output = execFileSync("bash", ["-c", limit.run], {
+      encoding: "utf8",
+      env: { PATH: process.env.PATH, LIMIT_SECONDS: value },
+    });
+    assert.match(output, /^::warning::/u);
+  }
+});
+
 test("the trusted directory names the workspace root without a trailing slash", () => {
   const action = parse(readFileSync(actionUrl, "utf8"));
   const verify = action.runs.steps.at(-1);
@@ -100,7 +134,7 @@ test("the trusted directory names the workspace root without a trailing slash", 
 // Runs git against the handler with an attempt's own variables and a shorter
 // wait: the names come from action.yml, so one git does not read leaves the
 // request hanging.
-const listRemote = async (t, handler, attempt, signal = t.signal) => {
+const listRemote = async (t, handler, id, signal = t.signal) => {
   const server = createServer(handler);
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
@@ -109,7 +143,8 @@ const listRemote = async (t, handler, attempt, signal = t.signal) => {
     server.close();
   });
 
-  const declared = Object.entries(parse(readFileSync(actionUrl, "utf8")).runs.steps[attempt].env);
+  const declared = Object.entries(parse(readFileSync(actionUrl, "utf8")).runs.steps.find((step) => step.id === id).env)
+    .filter(([name]) => name !== "CHECKOUT_ATTEMPT");
   const shortened = declared.map(([name, value]) => [name, value === "60" ? "1" : value]);
   assert.equal(shortened.filter(([, value], index) => value !== declared[index][1]).length, 1);
   return new Promise((resolve) => {
@@ -122,9 +157,9 @@ const listRemote = async (t, handler, attempt, signal = t.signal) => {
   });
 };
 
-for (const attempt of [0, 1]) {
-  test(`attempt ${attempt + 1} ends a request the server never answers`, { timeout: 30_000 }, async (t) => {
-    const { error, stderr } = await listRemote(t, () => {}, attempt);
+for (const id of ["checkout", "retry"]) {
+  test(`the ${id} attempt ends a request the server never answers`, { timeout: 30_000 }, async (t) => {
+    const { error, stderr } = await listRemote(t, () => {}, id);
     assert.equal(error?.code, 128);
     assert.match(stderr, /Operation too slow/u);
   });
@@ -138,13 +173,13 @@ const keepalives = (request, response) => {
 };
 
 test("the first attempt ends a request that only receives keepalives", { timeout: 30_000 }, async (t) => {
-  const { error, stderr } = await listRemote(t, keepalives, 0);
+  const { error, stderr } = await listRemote(t, keepalives, "checkout");
   assert.equal(error?.code, 128);
   assert.match(stderr, /Operation too slow/u);
 });
 
 test("the last attempt waits while keepalives arrive", { timeout: 30_000 }, async (t) => {
-  const { error, stderr } = await listRemote(t, keepalives, 1, AbortSignal.timeout(5000));
+  const { error, stderr } = await listRemote(t, keepalives, "retry", AbortSignal.timeout(5000));
   assert.equal(error?.code, "ABORT_ERR");
   assert.doesNotMatch(stderr, /Operation too slow/u);
 });
