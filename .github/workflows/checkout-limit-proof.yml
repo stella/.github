@@ -1,0 +1,29 @@
+name: Checkout measurement
+on:
+  push:
+    branches: [test/checkout-limit-proof]
+permissions:
+  contents: read
+jobs:
+  measure:
+    strategy:
+      fail-fast: false
+      max-parallel: 5
+      matrix:
+        round: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./proof/measure
+        with: { round: "${{ matrix.round }}", position: "0" }
+      - uses: ./proof/measure
+        with: { round: "${{ matrix.round }}", position: "1" }
+      - uses: ./proof/measure
+        with: { round: "${{ matrix.round }}", position: "2" }
+      - uses: ./proof/measure
+        with: { round: "${{ matrix.round }}", position: "3" }
+      - uses: ./proof/measure
+        with: { round: "${{ matrix.round }}", position: "4" }
+      - uses: ./proof/measure
+        with: { round: "${{ matrix.round }}", position: "5" }

@@ -1,0 +1,42 @@
+name: Measure one checkout
+description: Times one variant and counts its bytes and disk use
+inputs:
+  round: { description: machine, required: true }
+  position: { description: place in the order, required: true }
+runs:
+  using: composite
+  steps:
+    - id: pick
+      shell: bash
+      env: { ROUND: "${{ inputs.round }}", POSITION: "${{ inputs.position }}" }
+      run: |
+        case $(( (ROUND + POSITION) % 6 )) in
+          0) d=1 f=blob:none s= ;;
+          1) d=0 f=blob:none s= ;;
+          2) d=1 f=blob:none s=scripts/ci-job-classification ;;
+          3) d=1 f= s= ;;
+          4) d=0 f= s= ;;
+          5) d=1 f= s=scripts/ci-job-classification ;;
+        esac
+        { echo "depth=$d"; echo "filter=$f"; echo "sparse=$s"
+          echo "bytes=$(awk '/eth0|ens/{print $2; exit}' /proc/net/dev)"; echo "start=$(date +%s%N)"; } >> "$GITHUB_OUTPUT"
+    - uses: ./actions/partial-clone-checkout
+      with:
+        repository: stella/stella
+        ref: 8cde2d9ad385e8c8b4030b7d981bcc21d5bb8b14
+        path: measured
+        fetch-depth: ${{ steps.pick.outputs.depth }}
+        filter: ${{ steps.pick.outputs.filter }}
+        sparse-checkout: ${{ steps.pick.outputs.sparse }}
+        persist-credentials: false
+    - shell: bash
+      env:
+        START: ${{ steps.pick.outputs.start }}
+        BYTES: ${{ steps.pick.outputs.bytes }}
+        VARIANT: depth=${{ steps.pick.outputs.depth }} filter=${{ steps.pick.outputs.filter || 'empty' }} sparse=${{ steps.pick.outputs.sparse && 'yes' || 'no' }}
+        WHERE: round=${{ inputs.round }} position=${{ inputs.position }}
+      run: |
+        end=$(date +%s%N); now=$(awk '/eth0|ens/{print $2; exit}' /proc/net/dev)
+        git -C measured rev-parse HEAD | grep -q 8cde2d9ad385e8c8b4030b7d981bcc21d5bb8b14
+        echo "RESULT $WHERE $VARIANT ms=$(( (end - START) / 1000000 )) kb=$(( (now - BYTES) / 1000 )) git_mb=$(du -sm measured/.git | cut -f1) all_mb=$(du -sm measured | cut -f1) files=$(git -C measured ls-files -t | grep -vc '^S') partial=$(git -C measured config --get remote.origin.partialclonefilter || echo none)"
+        rm -rf measured; sync
