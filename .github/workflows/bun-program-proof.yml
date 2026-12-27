@@ -1,0 +1,83 @@
+name: Bun executable cache check
+on:
+  push:
+    branches: [ci/bun-program-proof]
+permissions:
+  contents: read
+jobs:
+  fill:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm, windows-latest, macos-15]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Pin Bun
+        shell: bash
+        run: |
+          echo '{"packageManager":"bun@1.5.0"}' > package.json
+      - name: Set up Bun
+        uses: ./actions/setup-bun-cached
+        with:
+          install-cache: none
+      - name: Check installed version
+        shell: bash
+        run: |
+          bun --revision
+          test "$(bun --version | tr -d '\r')" = "1.5.0"
+  restore:
+    needs: fill
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm, windows-latest, macos-15]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Pin Bun
+        shell: bash
+        run: |
+          echo '{"packageManager":"bun@1.5.0"}' > package.json
+      - name: Set up Bun
+        uses: ./actions/setup-bun-cached
+        with:
+          install-cache: none
+          executable-cache: restore
+      - name: Check installed version
+        shell: bash
+        run: |
+          bun --revision
+          test "$(bun --version | tr -d '\r')" = "1.5.0"
+  download:
+    needs: restore
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm, windows-latest, macos-15]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Pin Bun
+        shell: bash
+        run: |
+          echo '{"packageManager":"bun@1.4.4"}' > package.json
+      - name: Set up Bun
+        uses: ./actions/setup-bun-cached
+        with:
+          install-cache: none
+          executable-cache: restore
+      - name: Check installed version
+        shell: bash
+        run: |
+          bun --revision
+          test "$(bun --version | tr -d '\r')" = "1.4.4"
