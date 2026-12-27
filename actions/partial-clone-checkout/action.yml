@@ -1,5 +1,5 @@
 name: Partial-clone checkout with retry
-description: Check out a blobless partial clone by default, end stalled transfers and retry one failed checkout
+description: Check out a blobless partial clone by default, end stalled and slow transfers and retry a failed checkout
 
 inputs:
   repository:
@@ -88,25 +88,29 @@ inputs:
   first-attempt-timeout-seconds:
     description: >-
       Seconds after which a download of the first attempt is ended, so that the
-      retry can start; the retry has no such limit. "0" switches the limit off.
-      Raise it for large Git LFS files. Works on Linux runners; elsewhere there
-      is no limit.
+      next one can start. "0" switches the limit off. Raise it for large Git LFS
+      files. Works on Linux runners; elsewhere there is no limit.
     required: false
     default: "120"
+  second-attempt-timeout-seconds:
+    description: >-
+      The same for the second attempt. A third and last attempt has no limit.
+    required: false
+    default: "180"
 
 outputs:
   ref:
     description: The branch, tag, or SHA that was checked out
-    value: ${{ steps.retry.outputs.ref || steps.checkout.outputs.ref }}
+    value: ${{ steps.last.outputs.ref || steps.retry.outputs.ref || steps.checkout.outputs.ref }}
   commit:
     description: The commit SHA that was checked out
-    value: ${{ steps.retry.outputs.commit || steps.checkout.outputs.commit }}
+    value: ${{ steps.last.outputs.commit || steps.retry.outputs.commit || steps.checkout.outputs.commit }}
 
 runs:
   using: composite
   steps:
     # A step of a composite action cannot have timeout-minutes, so a process
-    # beside the first attempt ends its downloads when their time is over.
+    # beside each of the first two attempts ends its downloads when their time is over.
     # Without it the checkout runs as if there were no limit.
     - name: Limit the first attempt
       id: limit
@@ -114,10 +118,11 @@ runs:
       continue-on-error: true
       shell: bash
       env:
+        ATTEMPT: first
         LIMIT_SECONDS: ${{ inputs.first-attempt-timeout-seconds }}
       run: |
         if [[ ! "$LIMIT_SECONDS" =~ ^[1-9][0-9]{0,5}$ ]]; then
-          echo "::warning::first-attempt-timeout-seconds is not a whole number of seconds; the first attempt has no limit"
+          echo "::warning::$ATTEMPT-attempt-timeout-seconds is not a whole number of seconds; the $ATTEMPT attempt has no limit"
           exit 0
         fi
         mark="$(mktemp -d "$RUNNER_TEMP/checkout-attempt-XXXXXX")" || exit 0
@@ -172,12 +177,73 @@ runs:
         cat "$MARK/log" || true
         rm -rf "$MARK" || true
 
+    - name: Limit the second attempt
+      id: limit-second
+      if: steps.checkout.outcome == 'failure' && runner.os == 'Linux' && inputs.second-attempt-timeout-seconds != '0'
+      continue-on-error: true
+      shell: bash
+      env:
+        ATTEMPT: second
+        LIMIT_SECONDS: ${{ inputs.second-attempt-timeout-seconds }}
+      run: |
+        if [[ ! "$LIMIT_SECONDS" =~ ^[1-9][0-9]{0,5}$ ]]; then
+          echo "::warning::$ATTEMPT-attempt-timeout-seconds is not a whole number of seconds; the $ATTEMPT attempt has no limit"
+          exit 0
+        fi
+        mark="$(mktemp -d "$RUNNER_TEMP/checkout-attempt-XXXXXX")" || exit 0
+        bash "$GITHUB_ACTION_PATH/limit-attempt.sh" "$mark" "$LIMIT_SECONDS" \
+          > "$mark/log" 2>&1 < /dev/null &
+        echo "mark=$mark" >> "$GITHUB_OUTPUT"
+
     - name: Retry checkout
       id: retry
       if: steps.checkout.outcome == 'failure'
+      continue-on-error: true
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      # The last attempt waits for a server that needs long to prepare a pack:
-      # keepalives count, only a connection that receives nothing ends.
+      # From here on a server may need long to prepare a pack: keepalives count,
+      # only a connection that receives nothing ends.
+      env:
+        GIT_HTTP_LOW_SPEED_LIMIT: "1" # bytes per second
+        GIT_HTTP_LOW_SPEED_TIME: "60" # seconds
+        CHECKOUT_ATTEMPT: ${{ steps.limit-second.outputs.mark }}
+      with:
+        repository: ${{ inputs.repository }}
+        ref: ${{ inputs.ref }}
+        token: ${{ inputs.token }}
+        ssh-key: ${{ inputs.ssh-key }}
+        ssh-known-hosts: ${{ inputs.ssh-known-hosts }}
+        ssh-strict: ${{ inputs.ssh-strict }}
+        ssh-user: ${{ inputs.ssh-user }}
+        persist-credentials: ${{ inputs.persist-credentials }}
+        path: ${{ inputs.path }}
+        clean: ${{ inputs.clean }}
+        filter: ${{ inputs.filter }}
+        sparse-checkout: ${{ inputs.sparse-checkout }}
+        sparse-checkout-cone-mode: ${{ inputs.sparse-checkout-cone-mode }}
+        fetch-depth: ${{ inputs.fetch-depth }}
+        fetch-tags: ${{ inputs.fetch-tags }}
+        show-progress: ${{ inputs.show-progress }}
+        lfs: ${{ inputs.lfs }}
+        submodules: ${{ inputs.submodules }}
+        set-safe-directory: ${{ inputs.set-safe-directory }}
+        github-server-url: ${{ inputs.github-server-url }}
+        allow-unsafe-pr-checkout: ${{ inputs.allow-unsafe-pr-checkout }}
+
+    - name: End the limit of the second attempt
+      if: always() && steps.limit-second.outputs.mark != ''
+      continue-on-error: true
+      shell: bash
+      env:
+        MARK: ${{ steps.limit-second.outputs.mark }}
+      run: |
+        cat "$MARK/log" || true
+        rm -rf "$MARK" || true
+
+    - name: Last checkout
+      id: last
+      if: steps.retry.outcome == 'failure'
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # However slow it is, this one may finish.
       env:
         GIT_HTTP_LOW_SPEED_LIMIT: "1" # bytes per second
         GIT_HTTP_LOW_SPEED_TIME: "60" # seconds
@@ -210,11 +276,16 @@ runs:
         CHECKOUT_PATH: ${{ inputs.path }}
         FIRST_OUTCOME: ${{ steps.checkout.outcome }}
         FIRST_COMMIT: ${{ steps.checkout.outputs.commit }}
+        RETRY_OUTCOME: ${{ steps.retry.outcome }}
         RETRY_COMMIT: ${{ steps.retry.outputs.commit }}
+        LAST_COMMIT: ${{ steps.last.outputs.commit }}
       run: |
         expected="$FIRST_COMMIT"
         if [[ "$FIRST_OUTCOME" == "failure" ]]; then
           expected="$RETRY_COMMIT"
+        fi
+        if [[ "$RETRY_OUTCOME" == "failure" ]]; then
+          expected="$LAST_COMMIT"
         fi
 
         # actions/checkout trusts the directory only during its own step; a

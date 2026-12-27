@@ -110,6 +110,26 @@ for (const [mode, name] of [["hang", "never answers"], ["slow", "is slow but ali
   });
 }
 
+for (const mode of ["hang", "slow"]) {
+  test(`a server that is ${mode === "hang" ? "silent" : "slow"} twice: two attempts end, the last completes`, linux, async (t) => {
+    const delivery = { mode, pause: 700 };
+    const { root, git, url } = await setup(t, delivery);
+    const directory = join(root, "checkout");
+    // The second attempt has more time, and still less than the server needs.
+    for (const limit of [2, 3]) {
+      const { mark, closed } = watch(root, limit);
+      const ended = await attempt(checkout(directory, url), mark);
+      assert.notEqual(ended.code, 0);
+      assert.deepEqual(locks(directory), []);
+      assert.match((await closed).log, new RegExp(`^git checkout: ended download \\d+ after \\ds and \\d+ bytes, limit ${limit}s$`, "mu"));
+    }
+    if (mode === "hang") delivery.mode = "normal";
+    const last = await attempt(checkout(directory, url));
+    assert.equal(last.code, 0, last.stderr);
+    assertComplete(git, directory);
+  });
+}
+
 test("a good first attempt is left alone and the process ends with it", linux, async (t) => {
   const { root, git, url } = await setup(t, { mode: "normal" });
   const directory = join(root, "checkout");
