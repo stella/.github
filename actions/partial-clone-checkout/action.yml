@@ -177,9 +177,20 @@ runs:
         cat "$MARK/log" || true
         rm -rf "$MARK" || true
 
+    # When the caller's timeout-minutes ends this action, its later steps still
+    # start and are ended at once. actions/checkout then does not know that it
+    # ran and checks out once more while the job cleans up. This step cannot
+    # succeed in that case, so no further checkout starts.
+    - name: Allow a second attempt
+      id: allow-second
+      if: steps.checkout.outcome == 'failure'
+      continue-on-error: true
+      shell: bash
+      run: "true"
+
     - name: Limit the second attempt
       id: limit-second
-      if: steps.checkout.outcome == 'failure' && runner.os == 'Linux' && inputs.second-attempt-timeout-seconds != '0'
+      if: steps.allow-second.outcome == 'success' && runner.os == 'Linux' && inputs.second-attempt-timeout-seconds != '0'
       continue-on-error: true
       shell: bash
       env:
@@ -197,7 +208,7 @@ runs:
 
     - name: Retry checkout
       id: retry
-      if: steps.checkout.outcome == 'failure'
+      if: steps.allow-second.outcome == 'success'
       continue-on-error: true
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # From here on a server may need long to prepare a pack: keepalives count,
@@ -239,9 +250,16 @@ runs:
         cat "$MARK/log" || true
         rm -rf "$MARK" || true
 
+    - name: Allow a last attempt
+      id: allow-last
+      if: steps.retry.outcome == 'failure'
+      continue-on-error: true
+      shell: bash
+      run: "true"
+
     - name: Last checkout
       id: last
-      if: steps.retry.outcome == 'failure'
+      if: steps.allow-last.outcome == 'success'
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # However slow it is, this one may finish.
       env:

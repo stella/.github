@@ -54,7 +54,7 @@ const assertCheckoutContract = (source) => {
     "second-attempt-timeout-seconds",
   ]);
 
-  const [limit, first, endLimit, limitSecond, retry, endSecond, last, verify] = action.runs.steps;
+  const [limit, first, endLimit, allowSecond, limitSecond, retry, endSecond, allowLast, last, verify] = action.runs.steps;
   assert.deepEqual([first.env, retry.env, last.env], [
     { ...stallLimits[0], CHECKOUT_ATTEMPT: attemptMark },
     { ...stallLimits[1], CHECKOUT_ATTEMPT: secondMark },
@@ -65,7 +65,7 @@ const assertCheckoutContract = (source) => {
   assert.equal(limitSecond.env.LIMIT_SECONDS, "${{ inputs.second-attempt-timeout-seconds }}");
   assert.equal(
     limitSecond.if,
-    "steps.checkout.outcome == 'failure' && runner.os == 'Linux' && inputs.second-attempt-timeout-seconds != '0'",
+    "steps.allow-second.outcome == 'success' && runner.os == 'Linux' && inputs.second-attempt-timeout-seconds != '0'",
   );
   assert.equal(endSecond.run, endLimit.run);
   assert.equal(endSecond.if, "always() && steps.limit-second.outputs.mark != ''");
@@ -83,10 +83,22 @@ const assertCheckoutContract = (source) => {
   }
 
   assert.equal(first["continue-on-error"], true);
-  assert.equal(retry.if, "steps.checkout.outcome == 'failure'");
+  // Once the caller's own time is over no step succeeds, so no checkout starts.
+  assert.deepEqual([allowSecond, allowLast], [
+    ["Allow a second attempt", "allow-second", "checkout"],
+    ["Allow a last attempt", "allow-last", "retry"],
+  ].map(([name, id, attempt]) => ({
+    name,
+    id,
+    if: `steps.${attempt}.outcome == 'failure'`,
+    "continue-on-error": true,
+    shell: "bash",
+    run: "true",
+  })));
+  assert.equal(retry.if, "steps.allow-second.outcome == 'success'");
   // Only the last attempt may fail the action.
   assert.equal(retry["continue-on-error"], true);
-  assert.equal(last.if, "steps.retry.outcome == 'failure'");
+  assert.equal(last.if, "steps.allow-last.outcome == 'success'");
   assert.equal(last["continue-on-error"], undefined);
   for (const name of ["ref", "commit"]) {
     assert.equal(
