@@ -1,0 +1,45 @@
+name: Checkout timing
+on:
+  push:
+    branches: [proof/checkout-download-order]
+permissions:
+  contents: read
+jobs:
+  time:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix:
+        way: [now, package-first]
+        n: [1, 2, 3, 4]
+    steps:
+      - name: Time the download
+        shell: bash
+        env:
+          WAY: ${{ matrix.way }}
+          SHA: 7dc9f794bb89d8f36738aabbae5e619f494f63b7
+          GIT_TERMINAL_PROMPT: "0"
+        run: |
+          set -eu
+          url=https://github.com/stella/stella; cd "$RUNNER_TEMP"
+          now() { date +%s%N; }
+          say() { echo "RESULT $WAY $1 $(( ($3 - $2) / 100000000 ))"; }
+          g() { git -c gc.auto=0 -c protocol.version=2 "$@"; }
+          start=$(now)
+          if [ "$WAY" = package-first ]; then
+            git init -q --bare first
+            g -C first fetch -q --no-tags --depth=1 "$url" "$SHA"
+            say package "$start" "$(now)"
+            export GIT_ALTERNATE_OBJECT_DIRECTORIES="$RUNNER_TEMP/first/objects"
+          fi
+          git init -q repo; cd repo; g remote add origin "$url"; a=$(now)
+          g fetch -q --no-tags --prune --filter=blob:none origin '+refs/heads/*:refs/remotes/origin/*' '+refs/tags/*:refs/tags/*'; b=$(now)
+          g checkout -q --force "$SHA"; c=$(now)
+          say history "$a" "$b"; say files "$b" "$c"
+          if [ "$WAY" = package-first ]; then
+            unset GIT_ALTERNATE_OBJECT_DIRECTORIES
+            mv "$RUNNER_TEMP"/first/objects/pack/pack-* .git/objects/pack/
+          fi
+          say all "$start" "$(now)"
+          echo "RESULT $WAY commits $(git rev-list --count HEAD) shallow $(git rev-parse --is-shallow-repository) changed $(git status --short | wc -l) missing $(git ls-tree -r HEAD | awk '$2=="blob"{print $3}' | GIT_NO_LAZY_FETCH=1 git cat-file --batch-check | grep -c missing || true) cpu $(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2)"
