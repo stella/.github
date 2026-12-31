@@ -2,7 +2,9 @@
 # A stored copy of a repository that a checkout can start from.
 #
 #   stored-copy.sh make <store>          downloads the copy
+#   stored-copy.sh check <store>         fails when the copy cannot be read
 #   stored-copy.sh adopt <store> <repo>  moves its packages into a checkout
+#   stored-copy.sh discard <store> <repo>  removes both after a failed attempt
 #
 # A partial clone with full history asks for thousands of branches and then for
 # each of tens of thousands of files by name. With a copy of a recent commit it
@@ -36,6 +38,23 @@ make() {
   move_packages "$files" "$store/objects/pack"
   rm -rf "$files"
   git -C "$store" pack-refs --all
+  check "$store"
+}
+
+# Every branch, and every file of the stored commit, is here. The packages'
+# checksums and lengths are compared as Git opens them.
+check() {
+  local missing
+  export GIT_NO_LAZY_FETCH=1
+  missing="$({
+    git -C "$1" for-each-ref --format='%(objectname)'
+    git -C "$1" ls-tree -r refs/stored/tip | awk '$2 == "blob" { print $3 }'
+  } | git -C "$1" cat-file --batch-check --buffer | grep -c ' missing$' || true)"
+  git -C "$1" cat-file -e 'refs/stored/tip^{tree}'
+  if [[ "$missing" != 0 ]]; then
+    echo "The stored copy lacks $missing objects" >&2
+    return 1
+  fi
 }
 
 # Git reads a package only once its index is there, so the index moves last.
@@ -51,8 +70,6 @@ move_packages() {
 
 adopt() {
   local objects
-  # An attempt that failed before it had a repository has used nothing.
-  [[ -e "$2/.git" ]] || return 0
   objects="$(git -c safe.directory="$2" -C "$2" rev-parse --absolute-git-dir)/objects"
   mkdir -p "$objects/pack"
   move_packages "$1" "$objects/pack"
@@ -60,8 +77,16 @@ adopt() {
   # has it in its environment.
 }
 
+# The repository refers to objects that only the copy holds, so it goes too:
+# actions/checkout then starts from an empty directory.
+discard() {
+  rm -rf "$1" "$2/.git"
+}
+
 case "$1" in
   make) make "$2" ;;
+  check) check "$2" ;;
   adopt) adopt "$2" "$3" ;;
+  discard) discard "$2" "$3" ;;
   *) exit 2 ;;
 esac
