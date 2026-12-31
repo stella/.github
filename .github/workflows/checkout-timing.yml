@@ -1,0 +1,28 @@
+name: Checkout timing
+on:
+  push:
+    branches: [proof/checkout-files-first]
+permissions:
+  contents: read
+jobs:
+  time:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix:
+        way: [now, files-first]
+        n: [1, 2, 3, 4, 5, 6]
+    steps:
+      - run: echo "start=$(date +%s%N)" >> "$GITHUB_ENV"
+      - if: matrix.way == 'now'
+        uses: stella/.github/actions/partial-clone-checkout@a43312a4b9e72a1461684d256f0e98eb5c322a22
+        with: { repository: stella/stella, ref: 414b5674e7bfc7695cc80de10de608ab373d4b18, fetch-depth: 0, persist-credentials: false }
+      - if: matrix.way == 'files-first'
+        uses: stella/.github/actions/partial-clone-checkout@1d22de947e7afb2610afdb75ec3cbd266b2a6796
+        with: { repository: stella/stella, ref: 414b5674e7bfc7695cc80de10de608ab373d4b18, fetch-depth: 0, persist-credentials: false }
+      - env: { WAY: "${{ matrix.way }}" }
+        run: |
+          took=$(( ($(date +%s%N) - start) / 100000000 ))
+          echo "RESULT $WAY $took commits $(git rev-list --count HEAD) shallow $(git rev-parse --is-shallow-repository) changed $(git status --short | wc -l) missing $(git ls-tree -r HEAD | awk '$2=="blob"{print $3}' | GIT_NO_LAZY_FETCH=1 git cat-file --batch-check | grep -c missing || true) size $(du -sm .git | cut -f1)"
+          if [ "${{ matrix.n }}" = 1 ]; then git fsck --connectivity-only 2>&1 | grep -v dangling | head -3; echo "fsck done"; fi
