@@ -164,6 +164,31 @@ for (const [name, damage] of [
   });
 }
 
+for (const [name, object] of [
+  ["file", "refs/stored/tip:folder/nested"],
+  ["folder", "refs/stored/tip:folder"],
+  ["file list", "refs/stored/tip^{tree}"],
+  ["commit", "refs/stored/tip"],
+]) {
+  test(`a copy that lacks one ${name} is not used`, async (t) => {
+    const { root, git } = await setup(t);
+    const source = join(root, "source");
+    mkdirSync(join(source, "folder"));
+    writeFileSync(join(source, "folder", "nested"), "nested");
+    git("-C", source, "add", ".");
+    git("-C", source, "commit", "-qm", "folder");
+    git("-C", source, "update-ref", "refs/stored/tip", "HEAD");
+    // Single objects, so that one can go.
+    const store = join(root, "loose");
+    git("init", "-q", "--bare", store);
+    git("-C", store, "-c", "fetch.unpackLimit=100000", "fetch", "-q", source, "+refs/stored/tip:refs/stored/tip");
+    assert.equal((await run("bash", [script, "check", store])).code, 0);
+    const id = git("-C", store, "rev-parse", object);
+    rmSync(join(store, "objects", id.slice(0, 2), id.slice(2)), { force: true });
+    assert.notEqual((await run("bash", [script, "check", store])).code, 0);
+  });
+}
+
 test("after a failed attempt the next one starts empty and completes", async (t) => {
   const { root, git, merge, store, url, make } = await setup(t);
   assert.equal((await make(git("-C", join(root, "source"), "rev-parse", "main~1"))).code, 0);

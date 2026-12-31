@@ -44,13 +44,15 @@ make() {
 # Every branch, and every file of the stored commit, is here. The packages'
 # checksums and lengths are compared as Git opens them.
 check() {
-  local missing
+  local names missing
   export GIT_NO_LAZY_FETCH=1
-  missing="$({
-    git -C "$1" for-each-ref --format='%(objectname)'
+  # A folder that cannot be read ends the listing early; pipefail passes that on.
+  names="$(
+    git -C "$1" for-each-ref --format='%(objectname)' &&
     git -C "$1" ls-tree -r refs/stored/tip | awk '$2 == "blob" { print $3 }'
-  } | git -C "$1" cat-file --batch-check --buffer | grep -c ' missing$' || true)"
-  git -C "$1" cat-file -e 'refs/stored/tip^{tree}'
+  )"
+  missing="$(git -C "$1" cat-file --batch-check --buffer <<< "$names" |
+    awk '$2 == "missing" { count++ } END { print count + 0 }')"
   if [[ "$missing" != 0 ]]; then
     echo "The stored copy lacks $missing objects" >&2
     return 1
