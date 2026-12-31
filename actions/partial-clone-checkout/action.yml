@@ -103,7 +103,7 @@ inputs:
       cache and downloads only what changed since. Without a copy the checkout
       runs as usual. Meant for full history with all files, and for jobs that
       only check: git does not compare stored files with their names again, so
-      leave it off where the result is published or deployed.
+      leave it off where the result reaches users.
     required: false
     default: "false"
 
