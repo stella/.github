@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFile, execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -125,11 +125,10 @@ test("a checkout of a newer commit takes the rest from the server", async (t) =>
   const env = { GIT_ALTERNATE_OBJECT_DIRECTORIES: `${store}/objects` };
   // The copy is older than the commit: without a download files are missing.
   assert.notEqual((await checkout(directory, url, merge, env)).code, 0);
-  // An attempt that failed keeps what it used, so the next one can go on alone.
+  const files = await run("git", ["-C", directory, "checkout", "-q", "--force", "refs/remotes/pull/1/merge"], env);
+  assert.equal(files.code, 0, files.stderr);
   assert.equal((await run("bash", [script, "adopt", store, directory])).code, 0);
   rmSync(store, { recursive: true });
-  const next = await run("git", ["-C", directory, "checkout", "-q", "--force", "refs/remotes/pull/1/merge"]);
-  assert.equal(next.code, 0, next.stderr);
   assertComplete(git, root, directory);
 });
 
@@ -144,10 +143,62 @@ test("a copy that cannot be downloaded fails, so nothing is saved", async (t) =>
   assert.notEqual((await make(merge)).code, 0);
 });
 
-test("an attempt that never had a repository leaves the copy alone", async (t) => {
-  const { root, merge, store, make } = await setup(t);
-  assert.equal((await make(merge)).code, 0);
-  const before = readdirSync(join(store, "objects", "pack"));
-  assert.equal((await run("bash", [script, "adopt", store, join(root, "nothing-here")])).code, 0);
-  assert.deepEqual(readdirSync(join(store, "objects", "pack")), before);
+for (const [name, damage] of [
+  ["shortened", (file) => { chmodSync(file, 0o644); truncateSync(file, 200); }],
+  ["missing", (file) => rmSync(file)],
+]) {
+  test(`a copy with a ${name} package is not used`, async (t) => {
+    const { merge, store, make } = await setup(t);
+    assert.equal((await make(merge)).code, 0);
+    assert.equal((await run("bash", [script, "check", store])).code, 0);
+    const packs = join(store, "objects", "pack");
+    for (const file of readdirSync(packs).filter((entry) => entry.endsWith(".pack"))) {
+      const kept = join(packs, `${file}.kept`);
+      copyFileSync(join(packs, file), kept);
+      damage(join(packs, file));
+      assert.notEqual((await run("bash", [script, "check", store])).code, 0, file);
+      rmSync(join(packs, file), { force: true });
+      renameSync(kept, join(packs, file));
+    }
+    assert.equal((await run("bash", [script, "check", store])).code, 0);
+  });
+}
+
+for (const [name, object] of [
+  ["file", "refs/stored/tip:folder/nested"],
+  ["folder", "refs/stored/tip:folder"],
+  ["file list", "refs/stored/tip^{tree}"],
+  ["commit", "refs/stored/tip"],
+]) {
+  test(`a copy that lacks one ${name} is not used`, async (t) => {
+    const { root, git } = await setup(t);
+    const source = join(root, "source");
+    mkdirSync(join(source, "folder"));
+    writeFileSync(join(source, "folder", "nested"), "nested");
+    git("-C", source, "add", ".");
+    git("-C", source, "commit", "-qm", "folder");
+    git("-C", source, "update-ref", "refs/stored/tip", "HEAD");
+    // Single objects, so that one can go.
+    const store = join(root, "loose");
+    git("init", "-q", "--bare", store);
+    git("-C", store, "-c", "fetch.unpackLimit=100000", "fetch", "-q", source, "+refs/stored/tip:refs/stored/tip");
+    assert.equal((await run("bash", [script, "check", store])).code, 0);
+    const id = git("-C", store, "rev-parse", object);
+    rmSync(join(store, "objects", id.slice(0, 2), id.slice(2)), { force: true });
+    assert.notEqual((await run("bash", [script, "check", store])).code, 0);
+  });
+}
+
+test("after a failed attempt the next one starts empty and completes", async (t) => {
+  const { root, git, merge, store, url, make } = await setup(t);
+  assert.equal((await make(git("-C", join(root, "source"), "rev-parse", "main~1"))).code, 0);
+  const directory = join(root, "checkout");
+  const env = { GIT_ALTERNATE_OBJECT_DIRECTORIES: `${store}/objects` };
+  assert.notEqual((await checkout(directory, url, merge, env)).code, 0);
+  assert.equal((await run("bash", [script, "discard", store, directory])).code, 0);
+  assert.ok(!existsSync(store) && !existsSync(join(directory, ".git")));
+  await checkout(directory, url, merge, {});
+  const next = await run("git", ["-C", directory, "checkout", "-q", "--force", "refs/remotes/pull/1/merge"]);
+  assert.equal(next.code, 0, next.stderr);
+  assertComplete(git, root, directory);
 });

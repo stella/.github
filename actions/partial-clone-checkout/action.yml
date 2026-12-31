@@ -103,7 +103,7 @@ inputs:
       cache and downloads only what changed since. Without a copy the checkout
       runs as usual. Meant for full history with all files, and for jobs that
       only check: git does not compare stored files with their names again, so
-      leave it off where the result is published or deployed.
+      leave it off where the result reaches users.
     required: false
     default: "false"
 
@@ -133,6 +133,17 @@ runs:
         # Only the prefix ever matches, and it takes the newest copy.
         key: partial-clone-store-v1-${{ github.repository }}-newest
         restore-keys: partial-clone-store-v1-${{ github.repository }}-
+
+    # Git does not fail on a copy it cannot read: it starts a download for each
+    # branch in it, and those start more.
+    - name: Check the stored copy
+      id: copy
+      if: steps.stored.outputs.cache-matched-key != ''
+      continue-on-error: true
+      shell: bash
+      run: |
+        timeout 20 bash "$GITHUB_ACTION_PATH/stored-copy.sh" check "$RUNNER_TEMP/partial-clone-store"
+        echo "objects=$RUNNER_TEMP/partial-clone-store/objects" >> "$GITHUB_OUTPUT"
 
     # A step of a composite action cannot have timeout-minutes, so a process
     # beside each of the first two attempts ends its downloads when their time is over.
@@ -169,7 +180,7 @@ runs:
         GIT_HTTP_LOW_SPEED_TIME: "60" # seconds
         CHECKOUT_ATTEMPT: ${{ steps.limit.outputs.mark }}
         # Empty means none.
-        GIT_ALTERNATE_OBJECT_DIRECTORIES: ${{ steps.stored.outputs.cache-matched-key && format('{0}/partial-clone-store/objects', runner.temp) }}
+        GIT_ALTERNATE_OBJECT_DIRECTORIES: ${{ steps.copy.outputs.objects }}
       with:
         repository: ${{ inputs.repository }}
         ref: ${{ inputs.ref }}
@@ -193,15 +204,22 @@ runs:
         github-server-url: ${{ inputs.github-server-url }}
         allow-unsafe-pr-checkout: ${{ inputs.allow-unsafe-pr-checkout }}
 
-    # From here on the checkout stands on its own, and so does a further attempt
-    # in the same directory. Failing is right: later steps would miss files that
-    # this checkout believes it has.
+    # From here on the checkout stands on its own. Failing is right: later steps
+    # would miss files that this checkout believes it has.
     - name: Move the stored copy into the checkout
-      if: steps.stored.outputs.cache-matched-key != ''
+      if: steps.checkout.outcome == 'success' && steps.copy.outputs.objects != ''
       shell: bash
       env:
         CHECKOUT_PATH: ${{ inputs.path }}
       run: bash "$GITHUB_ACTION_PATH/stored-copy.sh" adopt "$RUNNER_TEMP/partial-clone-store" "$GITHUB_WORKSPACE${CHECKOUT_PATH:+/$CHECKOUT_PATH}"
+
+    # The copy may be what failed. The next attempts download everything.
+    - name: Start again without the stored copy
+      if: steps.checkout.outcome == 'failure' && steps.copy.outputs.objects != ''
+      shell: bash
+      env:
+        CHECKOUT_PATH: ${{ inputs.path }}
+      run: bash "$GITHUB_ACTION_PATH/stored-copy.sh" discard "$RUNNER_TEMP/partial-clone-store" "$GITHUB_WORKSPACE${CHECKOUT_PATH:+/$CHECKOUT_PATH}"
 
     # The process ends by itself with the attempt, or when its directory is gone.
     - name: End the limit of the first attempt
