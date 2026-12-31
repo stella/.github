@@ -4,25 +4,39 @@ on:
     branches: [proof/checkout-files-first]
 permissions:
   contents: read
+env: { GIT_TERMINAL_PROMPT: "0" }
 jobs:
+  make:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - run: |
+          set -eu; git init -q --bare "$RUNNER_TEMP/base"; cd "$RUNNER_TEMP/base"; git config gc.auto 0
+          git remote add origin https://github.com/stella/stella
+          git fetch -q --no-tags --filter=blob:none origin e0695fad491c29131d5ff657373bbecb7d2a32fcefs/heads/base
+          git fetch -q --no-tags --refetch --filter=blob:none --depth=1 origin e0695fad491c29131d5ff657373bbecb7d2a32fc || true
+          git init -q --bare ../tip; git -C ../tip -c fetch.unpackLimit=1 fetch -q --no-tags --depth=1 https://github.com/stella/stella e0695fad491c29131d5ff657373bbecb7d2a32fc
+          mv ../tip/objects/pack/pack-* objects/pack/; rm -f shallow; ls -la objects/pack; du -sm .
+          git ls-tree -r base | awk '$2=="blob"{print $3}' | GIT_NO_LAZY_FETCH=1 git cat-file --batch-check | grep -c missing || true
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with: { path: "${{ runner.temp }}/base", key: "checkout-base-e0695fad491c29131d5ff657373bbecb7d2a32fc" }
   time:
+    needs: make
     runs-on: ubuntu-24.04
     timeout-minutes: 8
     strategy:
       fail-fast: false
-      matrix:
-        way: [now, files-first]
-        n: [1, 2, 3, 4, 5, 6]
+      matrix: { n: [1, 2, 3, 4, 5, 6, 7, 8] }
     steps:
       - run: echo "start=$(date +%s%N)" >> "$GITHUB_ENV"
-      - if: matrix.way == 'now'
-        uses: stella/.github/actions/partial-clone-checkout@a43312a4b9e72a1461684d256f0e98eb5c322a22
-        with: { repository: stella/stella, ref: 414b5674e7bfc7695cc80de10de608ab373d4b18, fetch-depth: 0, persist-credentials: false }
-      - if: matrix.way == 'files-first'
-        uses: stella/.github/actions/partial-clone-checkout@1d22de947e7afb2610afdb75ec3cbd266b2a6796
-        with: { repository: stella/stella, ref: 414b5674e7bfc7695cc80de10de608ab373d4b18, fetch-depth: 0, persist-credentials: false }
-      - env: { WAY: "${{ matrix.way }}" }
-        run: |
-          took=$(( ($(date +%s%N) - start) / 100000000 ))
-          echo "RESULT $WAY $took commits $(git rev-list --count HEAD) shallow $(git rev-parse --is-shallow-repository) changed $(git status --short | wc -l) missing $(git ls-tree -r HEAD | awk '$2=="blob"{print $3}' | GIT_NO_LAZY_FETCH=1 git cat-file --batch-check | grep -c missing || true) size $(du -sm .git | cut -f1)"
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with: { path: "${{ runner.temp }}/base", key: "checkout-base-e0695fad491c29131d5ff657373bbecb7d2a32fc" }
+      - run: echo "restored=$(date +%s%N)" >> "$GITHUB_ENV"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        env: { GIT_ALTERNATE_OBJECT_DIRECTORIES: "${{ runner.temp }}/base/objects" }
+        with: { repository: stella/stella, ref: 414b5674e7bfc7695cc80de10de608ab373d4b18, fetch-depth: 0, persist-credentials: false, filter: "blob:none" }
+      - run: |
+          mv "$RUNNER_TEMP"/base/objects/pack/pack-* .git/objects/pack/
+          e=$(date +%s%N)
+          echo "RESULT restore $(( (restored-start)/100000000 )) checkout $(( (e-restored)/100000000 )) all $(( (e-start)/100000000 )) commits $(git rev-list --count HEAD) changed $(git status --short | wc -l) missing $(git ls-tree -r HEAD | awk '$2=="blob"{print $3}' | GIT_NO_LAZY_FETCH=1 git cat-file --batch-check | grep -c missing || true) size $(du -sm .git | cut -f1)"
           if [ "${{ matrix.n }}" = 1 ]; then git fsck --connectivity-only 2>&1 | grep -v dangling | head -3; echo "fsck done"; fi
