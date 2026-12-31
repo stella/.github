@@ -30,7 +30,7 @@ Organization-wide GitHub configurations, reusable workflows, and templates.
 
 | Action | Description |
 |--------|-------------|
-| `partial-clone-checkout` | Check out a blobless partial clone (`filter`, `""` fetches everything at once), end stalled transfers and downloads that take over two minutes in the first attempt or three in the second (`first-attempt-timeout-seconds`, `second-attempt-timeout-seconds`, `"0"` switches a limit off), and retry a failed checkout; the third and last attempt has no such limit |
+| `partial-clone-checkout` | Check out a blobless partial clone (`filter`, `""` fetches everything at once), end stalled transfers and downloads that take over two minutes in the first attempt or three in the second (`first-attempt-timeout-seconds`, `second-attempt-timeout-seconds`, `"0"` switches a limit off), and retry a failed checkout; the third and last attempt has no such limit. With full history and all files, the files of the commit come first as one package (`files-first-timeout-seconds`, `"0"` switches it off) |
 | `typescript-checks` | Setup pnpm, install deps, run lint + format + typecheck |
 | `notify-failure` | Send failure notification to Google Chat webhook |
 | `provenance-check` | Install `stella/provenance` and verify committed provenance artifacts |

@@ -52,14 +52,31 @@ const assertCheckoutContract = (source) => {
     ...inputs,
     "first-attempt-timeout-seconds",
     "second-attempt-timeout-seconds",
+    "files-first-timeout-seconds",
   ]);
 
-  const [limit, first, endLimit, allowSecond, limitSecond, retry, endSecond, allowLast, last, verify] = action.runs.steps;
+  const [files, limit, first, adopt, endLimit, allowSecond, limitSecond, retry, endSecond, allowLast, last, verify] = action.runs.steps;
   assert.deepEqual([first.env, retry.env, last.env], [
-    { ...stallLimits[0], CHECKOUT_ATTEMPT: attemptMark },
+    {
+      ...stallLimits[0],
+      CHECKOUT_ATTEMPT: attemptMark,
+      GIT_ALTERNATE_OBJECT_DIRECTORIES:
+        "${{ steps.files.outputs.store && format('{0}/objects', steps.files.outputs.store) }}",
+    },
     { ...stallLimits[1], CHECKOUT_ATTEMPT: secondMark },
     stallLimits[1],
   ]);
+  // The head start may fail; a checkout that relies on it may not lose it.
+  assert.equal(files.id, "files");
+  assert.equal(files["continue-on-error"], true);
+  for (const condition of [
+    "runner.os == 'Linux'",
+    "inputs.fetch-depth == '0'",
+    "inputs.filter == 'blob:none'",
+    "inputs.sparse-checkout == ''",
+  ]) assert.ok(files.if.includes(condition), condition);
+  assert.equal(adopt["continue-on-error"], undefined);
+  assert.equal(adopt.if, "steps.checkout.outcome == 'success' && steps.files.outputs.store != ''");
   assert.equal(limitSecond.id, "limit-second");
   assert.equal(limitSecond.run, limit.run);
   assert.equal(limitSecond.env.LIMIT_SECONDS, "${{ inputs.second-attempt-timeout-seconds }}");
@@ -155,7 +172,7 @@ test("the time limit leaves a normal checkout room and can be changed", () => {
 });
 
 test("a time that is not a number of seconds only warns", () => {
-  const [limit] = parse(readFileSync(actionUrl, "utf8")).runs.steps;
+  const [, limit] = parse(readFileSync(actionUrl, "utf8")).runs.steps;
   for (const value of ["", "-1", "1.5", "2m", "$(id)"]) {
     const output = execFileSync("bash", ["-c", limit.run], {
       encoding: "utf8",
