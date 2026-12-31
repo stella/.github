@@ -89,7 +89,7 @@ jobs:
 
       - name: Inspect release lifecycle
         id: lifecycle
-        uses: stella/.github/.github/actions/changeset-release-lifecycle@3696140ee165bd795c038c15e48d33806a8856ac
+        uses: stella/.github/.github/actions/changeset-release-lifecycle@33d116992acaf536c4b3347c71ac7ef4f1082aef
         env:
           GH_TOKEN: ${{ github.token }}
 
