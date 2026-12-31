@@ -13,12 +13,12 @@ jobs:
       - run: |
           set -eu; git init -q --bare "$RUNNER_TEMP/base"; cd "$RUNNER_TEMP/base"; git config gc.auto 0
           git remote add origin https://github.com/stella/stella
-          git fetch -q --no-tags --filter=blob:none origin e0695fad491c29131d5ff657373bbecb7d2a32fc:refs/heads/base
+          git fetch -q --no-tags --filter=blob:none origin e0695fad491c29131d5ff657373bbecb7d2a32fc:refs/heads/base '+refs/heads/*:refs/base/heads/*' '+refs/tags/*:refs/tags/*'; git pack-refs --all
           git init -q --bare ../tip; git -C ../tip -c fetch.unpackLimit=1 fetch -q --no-tags --depth=1 https://github.com/stella/stella e0695fad491c29131d5ff657373bbecb7d2a32fc
           mv ../tip/objects/pack/pack-* objects/pack/; ls -la objects/pack; du -sm .
           git ls-tree -r base | awk '$2=="blob"{print $3}' | GIT_NO_LAZY_FETCH=1 git cat-file --batch-check | grep -c missing || true
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        with: { path: "${{ runner.temp }}/base", key: "checkout-base-e0695fad491c29131d5ff657373bbecb7d2a32fc" }
+        with: { path: "${{ runner.temp }}/base", key: "checkout-base-all-e0695fad491c29131d5ff657373bbecb7d2a32fc" }
   time:
     needs: make
     runs-on: ubuntu-24.04
@@ -29,7 +29,7 @@ jobs:
     steps:
       - run: echo "start=$(date +%s%N)" >> "$GITHUB_ENV"
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        with: { path: "${{ runner.temp }}/base", key: "checkout-base-e0695fad491c29131d5ff657373bbecb7d2a32fc" }
+        with: { path: "${{ runner.temp }}/base", key: "checkout-base-all-e0695fad491c29131d5ff657373bbecb7d2a32fc" }
       - run: echo "restored=$(date +%s%N)" >> "$GITHUB_ENV"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         env: { GIT_ALTERNATE_OBJECT_DIRECTORIES: "${{ runner.temp }}/base/objects" }
