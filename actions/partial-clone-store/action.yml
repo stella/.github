@@ -1,0 +1,28 @@
+name: Store a copy for partial-clone checkouts
+description: Save the history and the files of the newest commit in the Actions cache, where partial-clone-checkout finds them with stored-copy
+
+# Run it on the default branch, on a schedule: the cache of that branch is open to
+# every pull request and merge group, and theirs is not open to it.
+inputs:
+  token:
+    description: Token used to fetch the repository
+    required: false
+    default: ${{ github.token }}
+
+runs:
+  using: composite
+  steps:
+    - name: Download the copy
+      shell: bash
+      env:
+        SERVER_URL: ${{ github.server_url }}
+        REPOSITORY: ${{ github.repository }}
+        REF: ${{ github.sha }}
+        TOKEN: ${{ inputs.token }}
+      run: bash "$GITHUB_ACTION_PATH/../partial-clone-checkout/stored-copy.sh" make "$RUNNER_TEMP/partial-clone-store"
+
+    - name: Save the copy
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/partial-clone-store
+        key: partial-clone-store-v1-${{ github.repository }}-${{ github.run_id }}-${{ github.run_attempt }}

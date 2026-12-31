@@ -52,14 +52,37 @@ const assertCheckoutContract = (source) => {
     ...inputs,
     "first-attempt-timeout-seconds",
     "second-attempt-timeout-seconds",
+    "stored-copy",
   ]);
 
-  const [limit, first, endLimit, allowSecond, limitSecond, retry, endSecond, allowLast, last, verify] = action.runs.steps;
+  const [stored, limit, first, adopt, endLimit, allowSecond, limitSecond, retry, endSecond, allowLast, last, verify] = action.runs.steps;
   assert.deepEqual([first.env, retry.env, last.env], [
-    { ...stallLimits[0], CHECKOUT_ATTEMPT: attemptMark },
+    {
+      ...stallLimits[0],
+      CHECKOUT_ATTEMPT: attemptMark,
+      GIT_ALTERNATE_OBJECT_DIRECTORIES:
+        "${{ steps.stored.outputs.cache-matched-key && format('{0}/partial-clone-store/objects', runner.temp) }}",
+    },
     { ...stallLimits[1], CHECKOUT_ATTEMPT: secondMark },
     stallLimits[1],
   ]);
+  // A missing copy is fine; a checkout that started from one may not lose it,
+  // whether the attempt succeeded or not.
+  assert.equal(stored.id, "stored");
+  assert.equal(stored["continue-on-error"], true);
+  assert.equal(action.inputs["stored-copy"].default, "false");
+  for (const condition of [
+    "runner.os == 'Linux'",
+    "inputs.stored-copy == 'true'",
+    "inputs.repository == github.repository",
+    "inputs.filter == 'blob:none'",
+    "inputs.sparse-checkout == ''",
+  ]) assert.ok(stored.if.includes(condition), condition);
+  assert.equal(adopt["continue-on-error"], undefined);
+  assert.equal(adopt.if, "steps.stored.outputs.cache-matched-key != ''");
+  const save = parse(readFileSync(new URL("../partial-clone-store/action.yml", import.meta.url), "utf8")).runs.steps[1];
+  assert.equal(save.with.path, stored.with.path);
+  assert.ok(save.with.key.startsWith(stored.with["restore-keys"]));
   assert.equal(limitSecond.id, "limit-second");
   assert.equal(limitSecond.run, limit.run);
   assert.equal(limitSecond.env.LIMIT_SECONDS, "${{ inputs.second-attempt-timeout-seconds }}");
@@ -155,7 +178,7 @@ test("the time limit leaves a normal checkout room and can be changed", () => {
 });
 
 test("a time that is not a number of seconds only warns", () => {
-  const [limit] = parse(readFileSync(actionUrl, "utf8")).runs.steps;
+  const [, limit] = parse(readFileSync(actionUrl, "utf8")).runs.steps;
   for (const value of ["", "-1", "1.5", "2m", "$(id)"]) {
     const output = execFileSync("bash", ["-c", limit.run], {
       encoding: "utf8",
